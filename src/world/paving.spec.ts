@@ -28,6 +28,7 @@ import {
 import { makeLeopoldInteriorSidewalks } from './reference-details';
 import {
   drapedPolygon as groundPolygon,
+  ribbonEdges,
   samplePolyline,
   retainedStreetTerrain,
 } from './surfaces';
@@ -222,7 +223,7 @@ describe('rationalized paving', () => {
     terrain.geometries.forEach((geometry) => geometry.dispose());
     material.dispose();
   });
-  it('keeps Leopold, the rotunda branch and cathedral streets cobbled while preserving separate gravel park paths', () => {
+  it('keeps Leopold, the rotunda branch and cathedral streets cobbled and the stone walk beside them sett', () => {
     const roads = [
       4646722, 5016653, 587280816, 494921190, 494921191, 370193790, 494921186,
       163474148,
@@ -233,9 +234,7 @@ describe('rationalized paving', () => {
         surfaces
           .filter((s) => s.feature.id === road.id)
           .every(
-            (s) =>
-              s.style.kind ===
-              ([494921186, 163474148].includes(road.id) ? 'gravel' : 'cobble'),
+            (s) => s.style.kind === (road.id === 163474148 ? 'sett' : 'cobble'),
           ),
       ).toBe(true);
       expect(surfaces.some((s) => s.feature.id === road.id)).toBe(true);
@@ -245,6 +244,34 @@ describe('rationalized paving', () => {
     );
     expect(atCrossing).toHaveLength(1);
     expect(atCrossing[0].style.kind).toBe('cobble');
+  });
+  it('gives an unsurveyed link the surface of the walk it joins', () => {
+    const link = way(1303802775);
+    expect(link.tags.surface).toBeUndefined();
+    expect(pavingStyle(link).kind).toBe('sett');
+  });
+  it('paves hillside streets at full width without gaps', () => {
+    const streets = [496653808, 8885568, 1570219145].map(way);
+    const material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+    const meshes = pavingSurfaces(streets).map(
+      (surface) => new THREE.Mesh(pavingGeometry(surface), material),
+    );
+    for (const street of streets) {
+      const stops = samplePolyline(street.points, 2).slice(1, -1);
+      for (const { left, right } of ribbonEdges(stops, pathWidth(street) - 1))
+        for (const [x, z] of [left, right]) {
+          const ray = new THREE.Raycaster(
+            new THREE.Vector3(x, 100, z),
+            new THREE.Vector3(0, -1, 0),
+          );
+          expect(
+            ray.intersectObjects(meshes, false),
+            `${street.id} at ${x}, ${z}`,
+          ).not.toHaveLength(0);
+        }
+    }
+    meshes.forEach((mesh) => mesh.geometry.dispose());
+    material.dispose();
   });
   it('keeps restored streets uniformly cobbled without added contrasting sidewalk bands', () => {
     for (const id of [4646722, 587280816, 5016653, 494921190, 370193785]) {
@@ -422,9 +449,9 @@ describe('rationalized paving', () => {
     }
   });
 
-  it('keeps the uphill street-side path continuously gravel rather than cobbled fragments', () => {
+  it('keeps the uphill street-side path continuously sett rather than mixed fragments', () => {
     const feature = way(26454854);
-    expect(pavingStyle(feature).kind).toBe('gravel');
+    expect(pavingStyle(feature).kind).toBe('sett');
     const surfaces = pavingSurfaces([feature]);
     const material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
     const meshes = surfaces.map(

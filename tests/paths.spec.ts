@@ -533,8 +533,8 @@ test('renders coherent paving at Charles IV, the rotunda street and ramparts, pr
     ['Paving: cobble'],
     ['Paving: cobble'],
     ['Paving: cobble'],
-    ['Paving: gravel'],
-    ['Paving: gravel'],
+    ['Paving: cobble'],
+    ['Paving: sett'],
   ]);
   expect(
     await inspect(`
@@ -642,7 +642,7 @@ test('renders coherent paving at Charles IV, the rotunda street and ramparts, pr
     );
   }
   for (const sample of probes.uphill)
-    expect(sample.material, JSON.stringify(sample)).toBe('Paving: gravel');
+    expect(sample.material, JSON.stringify(sample)).toBe('Paving: sett');
   for (const point of [
     [-46.11, -39.77],
     [-49.87, 44.96],

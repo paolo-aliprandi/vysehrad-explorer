@@ -7,6 +7,7 @@ import {
   pathWidth,
   paths,
   projectRoute,
+  retainedStreetAreas,
   stairFlights,
   standingElevation,
   type Feature,
@@ -14,6 +15,7 @@ import {
 } from './geo';
 import type { MaterialKind } from './materials';
 import { makeFence } from './architecture';
+import { onHillDetail } from './landscape';
 import { ribbonEdges } from './surfaces';
 
 /** A step is level; a hillside bench climbs from `from` to `level`. */
@@ -161,11 +163,24 @@ const flights = paths.flatMap((feature) => {
   return stair ? [stair] : [];
 });
 
-/** Levels a footpath across a hillside too tilted for draped paving. */
+const streets = ['pedestrian', 'service', 'residential', 'living_street'];
+/** The street through the fortress has its own photographed profile. */
+const surveyedStreets = new Set([
+  4646722, 587280816, 5016653, 494921190, 494921191, 494921198, 494921210,
+  370193785, 370193790, 139507049, 494921219, 183917802, 542667857, 542667859,
+  28811765, 28811766, 754190639, 494921186, 1234076196,
+]);
+const steepest = 0.7;
+const shortestRun = 8;
+/**
+ * Levels a path across a hillside too tilted for draped paving. Stretches that
+ * would climb rock are left out whole, so no scraps of paving remain on it.
+ */
 export function mapBench(
   feature: Feature,
   linking = false,
-): MappedStair | undefined {
+  crossesRock = true,
+): MappedStair[] | undefined {
   const { points } = feature;
   const width = pathWidth(feature);
   let length = 0;
@@ -180,43 +195,92 @@ export function mapBench(
     along(points, spacing * i),
   );
   const ground = (point: Point) => featureElevation(feature, point);
-  let tilted = 0;
-  const levels = ribbonEdges(stops, width).map(({ left, right }, i) => {
-    const level = ground(stops[i]);
+  const crossfall = streets.includes(feature.tags.highway ?? '') ? 0.04 : 0.15;
+  const centres = stops.map(ground);
+  const exposed = stops.map((stop) => onExposedRampartBank(stop));
+  let broken = 0;
+  let levels = ribbonEdges(stops, width).map(({ left, right }, i) => {
+    const level = centres[i];
     const sides = [ground(left), ground(right)];
     if (
-      onExposedRampartBank(stops[i]) ||
+      exposed[i] ||
+      (i && Math.abs(level - centres[i - 1]) / spacing > 0.45) ||
       Math.max(...sides.map((side) => Math.abs(side - level))) >
-        0.16 + width * 0.15
+        0.16 + width * crossfall
     )
-      tilted++;
+      broken++;
     return i && i < count
       ? Math.min(level + 0.6, Math.max(level, ...sides))
       : level;
   });
-  if (!linking && tilted < count * 0.4) return;
-  const smooth = levels.map((level, i) =>
-    i && i < count ? (levels[i - 1] + level * 2 + levels[i + 1]) / 4 : level,
+  const nearby = points.every((point) => onHillDetail(...point));
+  const share =
+    feature.tags.footway === 'sidewalk' || !nearby
+      ? 0.4
+      : streets.includes(feature.tags.highway ?? '')
+        ? 0.2
+        : 0.08;
+  if (!linking && broken < Math.max(2, count * share)) return;
+  for (let pass = 0; pass < 3; pass++) {
+    const before = levels;
+    levels = before.map((level, i) =>
+      i && i < count ? (before[i - 1] + level * 2 + before[i + 1]) / 4 : level,
+    );
+  }
+  const passable = levels.map(
+    (level, i) =>
+      !i ||
+      (Math.abs(level - levels[i - 1]) / spacing <= steepest &&
+        (crossesRock || !(exposed[i] || exposed[i - 1]))),
   );
-  // Steeper hillside routes stay rock instead of climbing it as paving.
-  if (
-    smooth.some(
-      (level, i) => i && Math.abs(level - smooth[i - 1]) / spacing > 0.7,
+  const whole = passable.every(Boolean);
+  if (!whole && !nearby) return;
+  const runs: MappedStair[] = [];
+  // Stubs of a path that mostly crosses bare rock would lead nowhere.
+  if (!whole && exposed.filter(Boolean).length > count * 0.4) return runs;
+  for (let first = 0; first < count; ) {
+    let last = first;
+    while (
+      last < count &&
+      passable[last + 1] &&
+      (whole || !(exposed[last] || exposed[last + 1]))
     )
-  )
-    return;
-  return {
-    feature,
-    width,
-    length,
-    low: smooth[0],
-    treads: smooth.slice(1).map((level, i) => ({
-      start: spacing * i,
-      end: spacing * (i + 1),
-      from: smooth[i],
-      level,
-    })),
-  };
+      last++;
+    const run = (last - first) * spacing;
+    // A stretch with a gap at both ends would be an island on the slope.
+    if (whole || (run >= shortestRun && (!first || last === count))) {
+      const from = first;
+      const bends: Point[] = [];
+      let distance = 0;
+      for (let i = 1; i < points.length - 1; i++) {
+        distance += Math.hypot(
+          points[i][0] - points[i - 1][0],
+          points[i][1] - points[i - 1][1],
+        );
+        if (
+          distance > from * spacing + 1e-6 &&
+          distance < last * spacing - 1e-6
+        )
+          bends.push(points[i]);
+      }
+      runs.push({
+        feature: whole
+          ? feature
+          : { ...feature, points: [stops[from], ...bends, stops[last]] },
+        width,
+        length: run,
+        low: levels[from],
+        treads: levels.slice(from + 1, last + 1).map((level, i) => ({
+          start: spacing * i,
+          end: spacing * (i + 1),
+          from: levels[from + i],
+          level,
+        })),
+      });
+    }
+    first = Math.max(last, first + 1);
+  }
+  return runs;
 }
 
 const node = (point: Point) => point.map((value) => value.toFixed(1)).join();
@@ -227,10 +291,20 @@ const benches = (() => {
       node(feature.points[feature.points.length - 1]),
     ]),
   );
-  const result: MappedStair[] = [];
+  const result = new Map<number, MappedStair[]>();
+  const graded = new Set(
+    retainedStreetAreas.flatMap((area) =>
+      'feature' in area ? [area.feature.id] : [],
+    ),
+  );
   const links = paths.filter(
-    ({ tags }) =>
-      ['footway', 'path', 'cycleway'].includes(tags.highway ?? '') &&
+    ({ id, tags, points }) =>
+      (['footway', 'path', 'cycleway'].includes(tags.highway ?? '') ||
+        (streets.includes(tags.highway ?? '') &&
+          points.every((point) => onHillDetail(...point)))) &&
+      !surveyedStreets.has(id) &&
+      points.length > 1 &&
+      !graded.has(id) &&
       tags.area !== 'yes' &&
       !tags.bridge &&
       !tags.tunnel,
@@ -243,37 +317,39 @@ const benches = (() => {
     if (!joined.length) break;
     candidates = candidates.filter((feature) => !joined.includes(feature));
     for (const feature of joined) {
-      const bench = mapBench(feature);
-      if (!bench) continue;
-      result.push(bench);
-      for (const point of feature.points) reached.add(node(point));
+      const runs = mapBench(feature);
+      if (!runs) continue;
+      result.set(feature.id, runs);
+      for (const run of runs)
+        for (const point of run.feature.points) reached.add(node(point));
     }
   }
   // Elsewhere only the rock below the ramparts stays free of new paths.
   for (const feature of candidates) {
-    if (feature.points.some((point) => onExposedRampartBank(point))) continue;
-    const bench = mapBench(feature);
-    if (bench) result.push(bench);
+    const runs = mapBench(feature, false, false);
+    if (runs) result.set(feature.id, runs);
   }
   // Short landings between two flights would otherwise leave a gap.
-  const built = new Set(result.map(({ feature }) => feature.id));
   for (const feature of links) {
     const { points } = feature;
     if (
-      built.has(feature.id) ||
+      result.has(feature.id) ||
       ![points[0], points[points.length - 1]].every((point) =>
         reached.has(node(point)),
       )
     )
       continue;
-    const bench = mapBench(feature, true);
-    if (bench && bench.length < 12) result.push(bench);
+    const runs = mapBench(feature, true);
+    if (runs?.length === 1 && runs[0].length < 12) result.set(feature.id, runs);
   }
   return result;
 })();
 /** Every mapped staircase and the benched paths that connect them. */
-export const mappedStairs = [...flights, ...benches];
-const mappedStairIds = new Set(mappedStairs.map((stair) => stair.feature.id));
+export const mappedStairs = [...flights, ...[...benches.values()].flat()];
+const mappedStairIds = new Set([
+  ...flights.map((stair) => stair.feature.id),
+  ...benches.keys(),
+]);
 export const isMappedStair = (feature: Feature) =>
   mappedStairIds.has(feature.id);
 

@@ -126,8 +126,9 @@ where support levels agree; garden footpaths share gravel, pedestrian plazas
 use filled polygons, and steep rock banks and upper paths outside the ramparts
 are excluded. Genuine lower paths, stairs and tunnel levels remain independent.
 Each surface follows its OSM `surface` tag unless a photo shows otherwise. Mapped
-stairs climb in real, walkable steps, and paths across steep banks are cut level;
-stairs on ground the survey records as flat stay ordinary paving.
+stairs climb in real, walkable steps, and paths and streets across steep banks are cut
+level, leaving out whole any stretch too steep to walk. Short links without a surface tag take
+that of the walk they join; stairs on ground the survey records as flat stay ordinary paving.
 These are visual interpretations of the map, not surveyed pavement boundaries.
 
 Terrain uses 58,240 resampled **ČÚZK DMR 5G** elevation samples. Buildings share

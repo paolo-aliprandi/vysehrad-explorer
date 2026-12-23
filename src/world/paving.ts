@@ -10,6 +10,7 @@ import {
   center,
   inside,
   pathWidth,
+  paths,
   projectRoute,
   rampartTerrace,
   onExposedRampartBank,
@@ -20,6 +21,7 @@ import {
   retainedStreetSurfaceElevation,
   rotundaStreet,
   naHradbachStreet,
+  hillsideStreets,
   cathedralForecourt,
   cathedralApron,
   aveMariaCourtCuts,
@@ -56,7 +58,7 @@ export const upperPromenadePaving: Feature = {
   id: -51700613,
   points: upperPromenade,
   holes: [],
-  tags: { highway: 'footway', surface: 'compacted', bridge: 'yes', width: '3' },
+  tags: { highway: 'footway', surface: 'sett', bridge: 'yes', width: '3' },
 };
 
 /** The fortress keeps its individually surveyed verges. */
@@ -140,16 +142,48 @@ const surfaceKinds: Record<string, PavingKind> = {
   sand: 'gravel',
   pebblestone: 'gravel',
 };
-// Corrected on site: these differ from, or are missing in, the mapped surface.
-const cobbledIds = new Set([370193790, 139507049, 494921203]);
-const gravelIds = new Set([
-  494921186, 255297801, 163474148, 163474150, 784512319, 784512324, 255297764,
-  255297771, 698001342, 1303802775, 33879791, 542561031, 542561044, 255297803,
-  542561034, 26454854,
+// Photographed cobbles that OpenStreetMap records as asphalt, or not at all.
+const cobbledIds = new Set([
+  370193790, 139507049, 494921203, 27762643, 1234076195,
 ]);
 const onStreet = (feature: Feature) =>
   streetKinds.has(feature.tags.highway ?? '');
 const inFortress = (feature: Feature) => amongVerges(...center(feature.points));
+
+const footways = new Set(['footway', 'path', 'cycleway', 'pedestrian']);
+const routeLength = (points: readonly Point[]) =>
+  points
+    .slice(1)
+    .reduce(
+      (total, [x, z], i) =>
+        total + Math.hypot(x - points[i][0], z - points[i][1]),
+      0,
+    );
+/** The surface shared by the surveyed walks an unsurveyed link joins. */
+function linkedKind(feature: Feature): PavingKind | undefined {
+  const { points, tags } = feature;
+  if (
+    tags.surface ||
+    tags.area === 'yes' ||
+    !footways.has(tags.highway ?? '') ||
+    routeLength(points) > 40
+  )
+    return;
+  const kinds = new Set<PavingKind>();
+  for (const end of [points[0], points[points.length - 1]])
+    for (const other of paths)
+      if (
+        other.id !== feature.id &&
+        other.tags.surface &&
+        !isSidewalk(other) &&
+        footways.has(other.tags.highway ?? '') &&
+        other.points.some(
+          (point) => Math.hypot(point[0] - end[0], point[1] - end[1]) < 0.1,
+        )
+      )
+        kinds.add(pavingKind(other));
+  return kinds.size === 1 ? [...kinds][0] : undefined;
+}
 
 function pavingKind(feature: Feature): PavingKind {
   const { surface = '', highway = '' } = feature.tags;
@@ -161,11 +195,13 @@ function pavingKind(feature: Feature): PavingKind {
         ? 'cobble'
         : (mapped ?? 'sett');
   if (cobbledIds.has(feature.id)) return 'cobble';
-  if (gravelIds.has(feature.id)) return 'gravel';
   if (mapped) return mapped;
   if (surface === 'sett' || surface === 'cobblestone')
     return onStreet(feature) || feature.tags.area === 'yes' ? 'cobble' : 'sett';
   if (surface === 'unhewn_cobblestone') return 'cobble';
+  if (surface === 'paved' && inFortress(feature)) return 'sett';
+  const linked = linkedKind(feature);
+  if (linked) return linked;
   if (
     ['path', 'track'].includes(highway) ||
     (highway === 'footway' &&
@@ -271,6 +307,10 @@ export function pavingFootprint(feature: Feature): MultiPolygon {
     return [[rotundaStreet.pavingPolygon.map(([x, z]) => [x, z])]];
   if (feature.id === cathedralForecourt.feature.id)
     return [[cathedralForecourt.polygon.map(([x, z]) => [x, z])]];
+  const hillside = hillsideStreets.find(
+    (street) => street.feature.id === feature.id,
+  );
+  if (hillside) return [[hillside.pavingPolygon.map(([x, z]) => [x, z])]];
   if (feature.tags.area === 'yes') {
     return [
       [
@@ -374,12 +414,13 @@ function priority(feature: Feature) {
   if (isKerbed(feature)) return 60;
   return feature.tags.area === 'yes'
     ? 90
-    : pavingStyle(feature).kind === 'gravel' ||
-        ['footway', 'path', 'steps', 'track', 'cycleway'].includes(
-          feature.tags.highway ?? '',
-        )
+    : pavingStyle(feature).kind === 'gravel'
       ? 10
-      : 50;
+      : ['footway', 'path', 'steps', 'track', 'cycleway'].includes(
+            feature.tags.highway ?? '',
+          )
+        ? 20
+        : 50;
 }
 
 function streetSidewalks(features: readonly Feature[]) {
@@ -500,8 +541,8 @@ export function pavingSurfaces(features: readonly Feature[]): PavingSurface[] {
             .map((road): Polygon => [road.polygon.map(([x, z]) => [x, z])]),
         ),
       );
-    const sidewalks = retainedStreetCorridors.some(
-      (corridor) => corridor.feature.id === feature.id,
+    const sidewalks = [...retainedStreetCorridors, ...hillsideStreets].some(
+      (street) => street.feature.id === feature.id,
     )
       ? undefined
       : additions.get(feature.id);
@@ -721,6 +762,7 @@ export function pavingGeometry(surface: PavingSurface) {
     rotundaStreet,
     naHradbachStreet,
     cathedralForecourt,
+    ...hillsideStreets,
   ].find((area) => area.feature.id === feature.id);
   const kerb = isKerbed(feature) ? kerbHeight : 0;
   const height = road

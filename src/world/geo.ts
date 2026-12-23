@@ -2848,6 +2848,15 @@ export function elevation(x: number, z: number) {
   ) {
     return streetGrade(rotundaStreet, point);
   }
+  for (const street of hillsideStreets)
+    if (
+      x >= street.minX &&
+      x <= street.maxX &&
+      z >= street.minZ &&
+      z <= street.maxZ &&
+      inside(point, street.polygon)
+    )
+      return streetGrade(street, point);
   const bank = retainedStreetBanks.find(
     (bank) =>
       x >= bank.minX &&
@@ -3196,6 +3205,70 @@ export const naHradbachStreet = (() => {
     maxZ: Math.max(...polygon.map((point) => point[1])),
   };
 })();
+/** Keeps a street level across a bank, at the height of its valley side. */
+export const hillsideStreets = [496653808, 8885568, 1570219145].map((id) => {
+  const feature = paths.find((path) => path.id === id);
+  if (!feature) throw new Error(`Missing hillside street ${id}.`);
+  const width = pathWidth(feature);
+  const points = feature.points.flatMap((point, i): Point[] => {
+    if (!i) return [point];
+    const from = feature.points[i - 1];
+    const steps = Math.ceil(
+      Math.hypot(point[0] - from[0], point[1] - from[1]) / 2,
+    );
+    return Array.from({ length: steps }, (_, step) => [
+      from[0] + ((point[0] - from[0]) * (step + 1)) / steps,
+      from[1] + ((point[1] - from[1]) * (step + 1)) / steps,
+    ]);
+  });
+  const normals = points.map((_, i): Point => {
+    const a = points[Math.max(0, i - 1)],
+      b = points[Math.min(points.length - 1, i + 1)];
+    const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    return [-(b[1] - a[1]) / length, (b[0] - a[0]) / length];
+  });
+  const across = (i: number, offset: number): Point => [
+    points[i][0] + normals[i][0] * offset,
+    points[i][1] + normals[i][1] * offset,
+  ];
+  const outline = (halfWidth: number) =>
+    streetOutline([
+      ...points.map((_, i) => across(i, -halfWidth)),
+      ...points.map((_, i) => across(i, halfWidth)).reverse(),
+    ]);
+  const settled = (point: Point) =>
+    retainedStreetSection(point)?.level ?? unretainedElevation(...point);
+  let levels = points.map((point, i) => {
+    const centre = settled(point);
+    const sides = [-1, 1].map((side) => settled(across(i, (side * width) / 2)));
+    // The surveyed squares at both ends of Štulcova set its first metres.
+    const surveyed = id === 496653808 && (i < 3 || i > points.length - 4);
+    return surveyed || Math.abs(sides[0] - sides[1]) < 0.5
+      ? centre
+      : Math.min(centre, ...sides);
+  });
+  for (let pass = 0; pass < 12; pass++) {
+    const before = levels;
+    levels = before.map((level, i) =>
+      i && i < before.length - 1
+        ? (before[i - 1] + level * 2 + before[i + 1]) / 4
+        : level,
+    );
+  }
+  const polygon = outline(width / 2 + 0.25);
+  return {
+    feature,
+    points,
+    width,
+    levels,
+    polygon,
+    pavingPolygon: outline(width / 2),
+    minX: Math.min(...polygon.map((point) => point[0])),
+    maxX: Math.max(...polygon.map((point) => point[0])),
+    minZ: Math.min(...polygon.map((point) => point[1])),
+    maxZ: Math.max(...polygon.map((point) => point[1])),
+  };
+});
 export const cathedralApron = (() => {
   const doors = [
     [454748868, -0.5],
@@ -3321,6 +3394,7 @@ export const retainedStreetAreas = [
   naHradbachStreet,
   rotundaStreet,
   cathedralForecourt,
+  ...hillsideStreets,
   ...retainedStreetBanks,
 ];
 export function retainedStreetSurfaceElevation(
@@ -3334,6 +3408,11 @@ export function retainedStreetSurfaceElevation(
       : streetGrade(rotundaStreet, point);
   }
   if (area === naHradbachStreet) return streetGrade(naHradbachStreet, point);
+  const hillside = hillsideStreets.find((street) => street === area);
+  if (hillside)
+    return retainedStreetSection(point)
+      ? elevation(...point)
+      : streetGrade(hillside, point);
   if (area === cathedralForecourt) return cathedralForecourt.grade(point);
   // Keep shared cell-corner samples on the graded side of the retaining cut.
   const sample = inside(point, area.polygon)

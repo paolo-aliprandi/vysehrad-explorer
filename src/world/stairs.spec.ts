@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { Feature, Point } from './geo';
+import { paths, type Feature, type Point } from './geo';
 import {
+  isMappedStair,
   mappedStairFloor,
   mappedStairs,
   mapStair,
@@ -40,6 +41,24 @@ describe('mapped stairs', () => {
   it('refuses to bridge a gully', () => {
     const gully = ([x]: Point) => (x > 3 && x < 7 ? -3 : x * 0.3);
     expect(mapStair(steps(), gully)).toBeUndefined();
+  });
+
+  it('leaves no islands of paving where a road would climb a cliff', () => {
+    const road = paths.find(({ id }) => id === 303052474)!;
+    const runs = mappedStairs.filter(({ feature }) => feature.id === road.id);
+    expect(isMappedStair(road)).toBe(true);
+    expect(runs.length).toBeGreaterThan(0);
+    const ends = [road.points[0], road.points[road.points.length - 1]];
+    for (const { feature, length, treads } of runs) {
+      expect(length).toBeGreaterThanOrEqual(8);
+      expect(
+        [feature.points[0], feature.points[feature.points.length - 1]].some(
+          ([x, z]) => ends.some((e) => Math.hypot(e[0] - x, e[1] - z) < 0.01),
+        ),
+      ).toBe(true);
+      for (const { start, end, from, level } of treads)
+        expect(Math.abs(level - from) / (end - start)).toBeLessThanOrEqual(0.7);
+    }
   });
 
   it('keeps every real flight climbable and walked at its drawn height', () => {
