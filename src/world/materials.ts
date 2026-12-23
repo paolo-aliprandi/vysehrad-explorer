@@ -3,6 +3,7 @@ import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 
 export type MaterialKind =
   | 'plaster'
+  | 'facade'
   | 'stone'
   | 'rock'
   | 'rubble'
@@ -61,13 +62,79 @@ function brushWash(
   context.globalAlpha = 1;
 }
 
+function facadeCanvases() {
+  const size = 1024,
+    cell = size / 4;
+  const [walls, lights] = [0, 1].map(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = size;
+    return canvas;
+  });
+  const paint = walls.getContext('2d'),
+    glow = lights.getContext('2d');
+  if (!paint || !glow) throw new Error('Could not create façade textures.');
+  paint.fillStyle = '#edece5';
+  paint.fillRect(0, 0, size, size);
+  glow.fillStyle = '#000';
+  glow.fillRect(0, 0, size, size);
+  for (let row = 0; row < 4; row++)
+    for (let col = 0; col < 4; col++) {
+      const kind = (col * 5 + row * 3) % 7;
+      const [x, y] = [col * cell, row * cell];
+      // A 3.4 by 3.1 metre bay around a 1.2 by 1.75 metre window.
+      const [w, h] = [92, 145];
+      const [left, top] = [x + (cell - w) / 2, y + 44];
+      paint.fillStyle = 'rgba(126,117,99,.16)';
+      paint.fillRect(x, y + cell - 7, cell, 7);
+      paint.fillStyle = '#f8f5ea';
+      paint.fillRect(left - 13, top - 13, w + 26, h + 24);
+      paint.fillStyle = 'rgba(92,84,72,.35)';
+      paint.fillRect(left - 13, top + h + 11, w + 26, 5);
+      paint.fillStyle = '#fffdf2';
+      paint.fillRect(left - 18, top + h + 3, w + 36, 9);
+      paint.fillRect(left - 17, top - 21, w + 34, 9);
+      paint.fillStyle = 'rgba(92,84,72,.3)';
+      paint.fillRect(left - 15, top - 12, w + 30, 4);
+      const glass = paint.createLinearGradient(left, top, left + w, top + h);
+      glass.addColorStop(0, kind % 3 ? '#5c747b' : '#7c9299');
+      glass.addColorStop(1, kind % 2 ? '#34464d' : '#40545a');
+      paint.fillStyle = glass;
+      paint.fillRect(left, top, w, h);
+      if (kind === 1 || kind === 4) {
+        paint.fillStyle = 'rgba(232,226,208,.72)';
+        paint.fillRect(left, top, w * 0.24, h);
+        paint.fillRect(left + w * 0.76, top, w * 0.24, h);
+      } else if (kind === 2) {
+        paint.fillStyle = 'rgba(224,214,190,.8)';
+        paint.fillRect(left, top, w, h * 0.42);
+      }
+      paint.fillStyle = 'rgba(38,48,50,.45)';
+      paint.fillRect(left, top, w, 7);
+      paint.fillRect(left, top, 5, h);
+      paint.fillStyle = '#efeadb';
+      paint.fillRect(left + w / 2 - 4, top, 8, h);
+      paint.fillRect(left, top + h * 0.32, w, 7);
+      if ([0, 4, 5].includes(kind)) {
+        glow.fillStyle = kind === 5 ? '#8f7f68' : '#fff';
+        glow.fillRect(left, top, w / 2 - 4, h);
+        glow.fillRect(left + w / 2 + 4, top, w / 2 - 4, h);
+      }
+    }
+  return { walls, lights };
+}
+
 export class Materials {
   private textures = new Map<MaterialKind, THREE.CanvasTexture>();
   private materials = new Map<
     string,
     THREE.MeshStandardMaterial | THREE.MeshToonMaterial
   >();
+  private facadeMaps: THREE.CanvasTexture[] | null = null;
   private time = { value: 0 };
+
+  /** Ragged leaf edges cost phones their hidden-surface culling. */
+  constructor(private readonly raggedLeaves = true) {}
+
   private gradient = (() => {
     const shades = [112, 163, 211, 255];
     const data = new Uint8Array(
@@ -78,11 +145,19 @@ export class Materials {
     texture.needsUpdate = true;
     return texture;
   })();
+  // Banded light would outline every triangle of open ground.
+  private groundGradient = (() => {
+    const texture = this.gradient.clone();
+    texture.minFilter = texture.magFilter = THREE.LinearFilter;
+    texture.needsUpdate = true;
+    return texture;
+  })();
 
   get(kind: MaterialKind, color: string) {
     const key = `${kind}|${color}`;
     const existing = this.materials.get(key);
     if (existing) return existing;
+    if (kind === 'facade') return this.facade(key, color);
     const textured = !['glass', 'metal', 'lamp', 'foliage'].includes(kind);
     const texture = textured ? this.texture(kind) : null;
     const pigment = new THREE.Color(color);
@@ -109,7 +184,9 @@ export class Materials {
         })
       : new THREE.MeshToonMaterial({
           ...parameters,
-          gradientMap: this.gradient,
+          gradientMap: ['grass', 'rock'].includes(kind)
+            ? this.groundGradient
+            : this.gradient,
         });
     if (kind === 'foliage') {
       material.onBeforeCompile = (shader) => {
@@ -135,20 +212,78 @@ export class Materials {
         );
         shader.fragmentShader = `varying vec3 vPaintPosition;
           varying float vPaintTop;
+          float leafHash(vec3 p) {
+            p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+            p += dot(p, p.yxz + 33.33);
+            return fract((p.x + p.y) * p.z);
+          }
+          float leafNoise(vec3 p) {
+            vec3 cell = floor(p), f = fract(p);
+            f = f * f * (3.0 - 2.0 * f);
+            vec2 o = vec2(0.0, 1.0);
+            return mix(
+              mix(mix(leafHash(cell), leafHash(cell + o.yxx), f.x),
+                  mix(leafHash(cell + o.xyx), leafHash(cell + o.yyx), f.x), f.y),
+              mix(mix(leafHash(cell + o.xxy), leafHash(cell + o.yxy), f.x),
+                  mix(leafHash(cell + o.xyy), leafHash(cell + o.yyy), f.x), f.y),
+              f.z);
+          }
           ${shader.fragmentShader}`;
         shader.fragmentShader = shader.fragmentShader.replace(
           '#include <color_fragment>',
           `#include <color_fragment>
+          float leafDistance = length(vViewPosition);
+          float leafNear = 1.0 - smoothstep(60.0, 170.0, leafDistance);
+          float clump = leafNoise(vPaintPosition * 1.7);
+          float leaf = leafNear > 0.0 ? leafNoise(vPaintPosition * 6.5) : 0.5;
+          float leafRim = abs(dot(normalize(vNormal), normalize(vViewPosition)));
+          ${
+            this.raggedLeaves
+              ? `if (leafNear > 0.0 && leafRim < (leaf * 0.7 + clump * 0.3 - 0.3) * 0.75 * leafNear)
+            discard;`
+              : ''
+          }
           float brush = sin(vPaintPosition.x * 1.35 + vPaintPosition.z * 0.87
                             + sin(vPaintPosition.y * 2.7))
                       * sin(vPaintPosition.y * 3.1 + vPaintPosition.z * 0.9);
           diffuseColor.rgb *= mix(vec3(0.82, 0.88, 0.84),
                                   vec3(1.05, 1.04, 0.92), vPaintTop)
-                            * (0.97 + brush * 0.045);`,
+                            * (0.97 + brush * 0.045)
+                            * (0.8 + clump * 0.26 + (leaf - 0.5) * 0.34 * leafNear + 0.07);`,
+        );
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <normal_fragment_maps>',
+          `#include <normal_fragment_maps>
+          normal = normalize(normal + (vec3(clump, leaf, 1.0 - clump) - 0.5) * 0.9);`,
         );
       };
-      material.customProgramCacheKey = () => 'painted-foliage-brush-wind-v2';
+      material.customProgramCacheKey = () => 'painted-foliage-brush-wind-v3';
     }
+    this.materials.set(key, material);
+    return material;
+  }
+
+  /** Painted window bays, four by four, whose lamps come on at night. */
+  private facade(key: string, color: string) {
+    let maps = this.facadeMaps;
+    if (!maps) {
+      const { walls, lights } = facadeCanvases();
+      maps = this.facadeMaps = [walls, lights].map((canvas) => {
+        const texture = new THREE.CanvasTexture(canvas);
+        texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+        texture.colorSpace = THREE.SRGBColorSpace;
+        texture.anisotropy = 8;
+        return texture;
+      });
+    }
+    const material = new THREE.MeshToonMaterial({
+      color,
+      map: maps[0],
+      emissiveMap: maps[1],
+      emissive: '#000000',
+      gradientMap: this.gradient,
+      side: THREE.DoubleSide,
+    });
     this.materials.set(key, material);
     return material;
   }
@@ -396,7 +531,9 @@ export class Materials {
   dispose() {
     this.materials.forEach((material) => material.dispose());
     this.textures.forEach((texture) => texture.dispose());
+    this.facadeMaps?.forEach((texture) => texture.dispose());
     this.gradient.dispose();
+    this.groundGradient.dispose();
   }
 
   update(time: number) {
@@ -409,6 +546,9 @@ export class Materials {
         material.emissive.set('#b39a65');
         material.emissiveIntensity =
           night * (key.startsWith('lamp|') ? 1.4 : 0.3);
+      } else if (key.startsWith('facade|')) {
+        material.emissive.set('#ffcb83');
+        material.emissiveIntensity = night * 0.75;
       }
   }
 }
@@ -442,7 +582,7 @@ export function prepareBatchGeometry(
   kind: MaterialKind,
 ) {
   indexGeometry(geometry);
-  if (kind !== 'fresco' || !geometry.getAttribute('uv'))
+  if (!['fresco', 'facade'].includes(kind) || !geometry.getAttribute('uv'))
     worldUVs(geometry, kind);
   return geometry;
 }

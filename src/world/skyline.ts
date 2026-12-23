@@ -49,19 +49,6 @@ export function makePragueSkyline(materials: Materials) {
       new THREE.ConeGeometry(radius, height, 8).translate(x, y, z),
       material,
     );
-  const backdrop = new THREE.PlaneGeometry(5200, 5000, 40, 40);
-  backdrop.rotateX(-Math.PI / 2);
-  const positions = backdrop.attributes.position;
-  for (let i = 0; i < positions.count; i++) {
-    const x = positions.getX(i),
-      z = positions.getZ(i);
-    positions.setY(
-      i,
-      -80 + 14 * (1 + Math.sin(x * 0.002 + 0.6)) * (1 + Math.cos(z * 0.0025)),
-    );
-  }
-  backdrop.computeVertexNormals();
-  emit(backdrop, hill);
   emit(
     new THREE.SphereGeometry(1, 40, 16, 0, Math.PI * 2, 0, Math.PI / 2)
       .scale(400, 145, 235)

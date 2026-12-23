@@ -5,6 +5,7 @@ import tempfile
 from unittest.mock import patch
 import import_osm
 from import_osm import join_rings
+from import_surroundings import clip, convert
 
 
 class MultipolygonTests(unittest.TestCase):
@@ -159,6 +160,27 @@ class MultipolygonTests(unittest.TestCase):
 
     def test_does_not_fabricate_missing_boundaries(self):
         self.assertEqual(join_rings([["a", "b"], ["b", "c"]]), [])
+
+
+class SurroundingsTests(unittest.TestCase):
+    def test_clips_a_river_ring_to_the_drawn_box(self):
+        ring = [[-10, 2], [20, 2], [20, 4], [-10, 4], [-10, 2]]
+        clipped = clip(ring, (0, 0, 10, 10))
+        self.assertEqual(clipped[0], clipped[-1])
+        self.assertEqual({tuple(p) for p in clipped}, {(0, 2), (10, 2), (10, 4), (0, 4)})
+        self.assertEqual(clip(ring, (0, 5, 10, 10)), [])
+
+    def test_skips_ways_already_in_the_detailed_map(self):
+        square = [
+            {"lat": 50.0645 + a, "lon": 14.4205 + b}
+            for a, b in ((0, 0), (0, 0.001), (0.001, 0.001), (0, 0))
+        ]
+        ways = [
+            {"type": "way", "id": i, "tags": {"building": "yes"}, "geometry": square}
+            for i in (1, 2, 2)
+        ]
+        result = convert({"elements": ways}, {1})
+        self.assertEqual([b["id"] for b in result["buildings"]], [2])
 
 
 if __name__ == "__main__":

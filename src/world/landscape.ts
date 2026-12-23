@@ -1,5 +1,7 @@
 import * as THREE from 'three';
+import surroundings from '../data/surroundings.json';
 import {
+  features,
   paths,
   inside,
   courtBankBoundary,
@@ -8,6 +10,7 @@ import {
   type Feature,
   type Point,
 } from './geo';
+import { indexPolygon } from './polygon';
 import { samplePolyline } from './surfaces';
 
 export const hillDetail = {
@@ -103,9 +106,8 @@ export function splitRockySlopes(source: THREE.BufferGeometry) {
     const exposed =
       exterior &&
       onExposedRampartBank([(a.x + b.x + c.x) / 3, (a.z + b.z + c.z) / 3]);
-    (exposed || slope > (exterior ? 0.55 : 0.9) ? stone : grass).push(
-      ...triangle,
-    );
+    // Gentler slopes blend towards rock through the ground's vertex colours.
+    (exposed || slope > 1.1 ? stone : grass).push(...triangle);
   }
   if (!stone.length) return { ground: source, rock: null };
   const rocky = source.clone();
@@ -114,4 +116,115 @@ export function splitRockySlopes(source: THREE.BufferGeometry) {
   rocky.dispose();
   source.setIndex(grass);
   return { ground: source, rock };
+}
+
+type Cover = { points: readonly Point[]; holes: Point[][]; color: THREE.Color };
+const lawn = new THREE.Color('#8c9f63'),
+  graves = new THREE.Color('#7f8c62'),
+  woodland = new THREE.Color('#7f9360');
+const lowland = new THREE.Color('#b9b793'),
+  upland = new THREE.Color('#9fb670'),
+  scree = new THREE.Color('#a8a28f');
+const covers = new Map<string, Cover[]>();
+for (const feature of [
+  ...features.filter(
+    ({ tags, points }) =>
+      points.length >= 4 &&
+      (tags.leisure === 'park' ||
+        tags.leisure === 'garden' ||
+        tags.landuse === 'grass' ||
+        tags.landuse === 'cemetery' ||
+        tags.natural === 'wood' ||
+        tags.natural === 'scrub'),
+  ),
+  ...surroundings.greens.map((green) => ({
+    points: green.points.map(([x, z]): Point => [x, z]),
+    holes: [],
+    tags: { natural: green.wooded ? 'wood' : 'park' } as Feature['tags'],
+  })),
+]) {
+  const { points, holes, tags } = feature;
+  [points, ...holes].forEach(indexPolygon);
+  const cover = {
+    points,
+    holes,
+    color:
+      tags.landuse === 'cemetery'
+        ? graves
+        : tags.natural === 'wood' || tags.natural === 'scrub'
+          ? woodland
+          : lawn,
+  };
+  const xs = points.map((p) => p[0]),
+    zs = points.map((p) => p[1]);
+  for (
+    let col = Math.floor(Math.min(...xs) / 40);
+    col <= Math.floor(Math.max(...xs) / 40);
+    col++
+  )
+    for (
+      let row = Math.floor(Math.min(...zs) / 40);
+      row <= Math.floor(Math.max(...zs) / 40);
+      row++
+    ) {
+      const key = `${col},${row}`;
+      const cell = covers.get(key) ?? [];
+      cell.unshift(cover);
+      covers.set(key, cell);
+    }
+}
+
+/** Colours and smoothly shades ground vertices so grid triangles never show. */
+export function shadeGround(
+  geometry: THREE.BufferGeometry,
+  sample: (x: number, z: number) => number,
+) {
+  const positions = geometry.attributes.position;
+  const existing = geometry.getAttribute('normal');
+  const colors = new Float32Array(positions.count * 3),
+    normals = new Float32Array(positions.count * 3);
+  const color = new THREE.Color(),
+    normal = new THREE.Vector3();
+  const reach = 2.5;
+  // Neighbouring grid vertices share most of their slope samples.
+  const levels = new Map<number, number>();
+  const level = (x: number, z: number) => {
+    const key = Math.round(x * 100) * 1e6 + Math.round(z * 100);
+    let y = levels.get(key);
+    if (y === undefined) levels.set(key, (y = sample(x, z)));
+    return y;
+  };
+  for (let i = 0; i < positions.count; i++) {
+    const x = positions.getX(i),
+      y = positions.getY(i),
+      z = positions.getZ(i);
+    const dx = (level(x + reach, z) - level(x - reach, z)) / (2 * reach),
+      dz = (level(x, z + reach) - level(x, z - reach)) / (2 * reach);
+    normal.set(-dx, 1, -dz).normalize();
+    if (existing && Math.abs(existing.getY(i)) < 0.2)
+      normal.fromBufferAttribute(existing, i);
+    normals.set([normal.x, normal.y, normal.z], i * 3);
+    color.copy(lowland).lerp(upland, THREE.MathUtils.smoothstep(y, 12, 34));
+    const point: Point = [x, z];
+    const cover = covers
+      .get(`${Math.floor(x / 40)},${Math.floor(z / 40)}`)
+      ?.find(
+        (area) =>
+          inside(point, area.points) &&
+          !area.holes.some((hole) => inside(point, hole)),
+      );
+    if (cover) color.copy(cover.color);
+    color.lerp(
+      scree,
+      0.85 * THREE.MathUtils.smoothstep(Math.hypot(dx, dz), 0.55, 1.15),
+    );
+    color.multiplyScalar(
+      0.96 +
+        0.03 * Math.sin(x * 0.035 + z * 0.045) +
+        0.02 * Math.sin(x * 0.11 - z * 0.083),
+    );
+    colors.set([color.r, color.g, color.b], i * 3);
+  }
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
 }

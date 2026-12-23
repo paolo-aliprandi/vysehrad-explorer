@@ -104,7 +104,7 @@ function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
 const MapBase = memo(function MapBase() {
   return (
     <g>
-      <rect x="-380" y="-220" width="760" height="600" fill="#e3e3c9" />
+      <rect x="-1000" y="-1000" width="2000" height="2000" fill="#e3e3c9" />
       {features
         .filter(
           (f) =>
@@ -194,7 +194,7 @@ function MapView({
     >
       {adventure ? (
         <>
-          <rect x="-380" y="-220" width="760" height="600" fill="#727779" />
+          <rect x="-1000" y="-1000" width="2000" height="2000" fill="#727779" />
           <defs>
             <clipPath id={clip}>
               {adventureRegions
@@ -1399,9 +1399,7 @@ export function App() {
                   <kbd>{flying ? 'E / Q' : 'SPACE'}</kbd>
                   {flying ? 'Rise / descend' : 'Jump'}
                 </span>
-                <span className="desktop-controls">
-                  Drag to look · Scroll to zoom
-                </span>
+                <span className="desktop-controls">Scroll to zoom</span>
               </>
             )}
             {snapshot.controller && !snapshot.controllerSupported && (

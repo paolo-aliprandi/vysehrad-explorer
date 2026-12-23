@@ -88,7 +88,8 @@ test('renders coherent paving at Charles IV, the rotunda street and ramparts, pr
   for (const courtyard of sanatorium.courtyards)
     expect(['934a39', '77a58e']).not.toContain(courtyard.color);
   expect(sanatorium.window.color).toBe('4e656d');
-  expect(sanatorium.annex.height).toBeCloseTo(sanatorium.annexTop, 2);
+  // The roof covering lies 3 cm above the wall tops.
+  expect(sanatorium.annex.height).toBeCloseTo(sanatorium.annexTop + 0.03, 2);
   const photoFixes = await inspect(`
     const g=await import('/src/world/geo.ts'),site=g.gardenHeraldry,lab=g.cemeteryLabyrinth;
     w.scene.updateMatrixWorld(true);

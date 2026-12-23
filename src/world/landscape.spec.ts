@@ -41,7 +41,7 @@ it('exposes steep exterior faces as rock without turning level terrain into ston
     new THREE.Float32BufferAttribute(
       [
         400, 0, 400, 410, 0, 400, 400, 0, 410, 420, 0, 400, 430, 0, 400, 420,
-        10, 410,
+        12, 410,
       ],
       3,
     ),
@@ -49,7 +49,7 @@ it('exposes steep exterior faces as rock without turning level terrain into ston
   const split = splitRockySlopes(geometry);
   expect(split.ground.index?.count).toBe(3);
   expect(split.rock?.attributes.position.count).toBe(3);
-  expect(split.rock?.attributes.position.getY(2)).toBe(10);
+  expect(split.rock?.attributes.position.getY(2)).toBe(12);
   split.ground.dispose();
   split.rock?.dispose();
 });

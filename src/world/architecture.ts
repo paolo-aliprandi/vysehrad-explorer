@@ -1127,11 +1127,62 @@ export function makeBuildingDoor(
   );
 }
 
+/** Too far from the explorable hill for modelled windows and trim. */
+export const isRemote = ([x, z]: Point) => Math.hypot(x + 80, z - 40) > 390;
+
+/** Larger or distant houses carry painted windows on every free wall. */
+export function hasPaintedFacade(
+  feature: Feature,
+  wallHeight: number,
+  neighbour: (point: Point) => boolean,
+) {
+  if (
+    feature.tags.building === 'church' ||
+    feature.tags['building:colour'] === '#52514f' ||
+    [
+      494921183,
+      49810596,
+      49810437,
+      49810440,
+      49810441,
+      lawrenceKioskSite.building.id,
+    ].includes(feature.id) ||
+    streetFrontages.some((frontage) => frontage.building.id === feature.id) ||
+    wallHeight < 2.6
+  )
+    return false;
+  if (isRemote(center(feature.points))) return true;
+  const ring = feature.points;
+  const windows = [ring, ...feature.holes].reduce(
+    (sum, edges) =>
+      sum +
+      edges.slice(1).reduce((count, b, i) => {
+        const a = edges[i];
+        const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        const clear = [-0.35, 0.35].every((out) => {
+          const p: Point = [
+            (a[0] + b[0]) / 2 - ((b[1] - a[1]) / length) * out,
+            (a[1] + b[1]) / 2 + ((b[0] - a[0]) / length) * out,
+          ];
+          return !neighbour(p);
+        });
+        return length < 3.4 || !clear
+          ? count
+          : count +
+              Math.floor(length / 3.8) * Math.floor((wallHeight - 1) / 3.2);
+      }, 0),
+    0,
+  );
+  return windows > 24;
+}
+
 export function decorateBuilding(
   feature: Feature,
   ground: number,
   wallHeight: number,
   add: AddGeometry,
+  painted = false,
+  entrance = buildingEntrance(feature, wallHeight),
 ) {
   if (feature.id === aveMariaFrontage.feature.id) {
     makeAveMaria(ground, wallHeight, add);
@@ -1139,16 +1190,21 @@ export function decorateBuilding(
   }
   const church = feature.tags['building:colour'] === '#52514f';
   const tower = church && feature.tags.height === '60';
-  const entrance = buildingEntrance(feature, wallHeight);
   if (feature.id !== 49810596 && entrance) makeBuildingDoor(entrance, add);
   const [cx, cz] = center(feature.points);
-  if (!church && Math.hypot(cx + 80, cz - 40) > 390) return;
+  if (!church && isRemote([cx, cz])) return;
   const ring = feature.points;
   const frontage = streetFrontages.find(
     (frontage) => frontage.building.id === feature.id,
   );
   const front = (z: number) => buildingFront(feature, z);
-  let remaining = church ? 60 : feature.id === 494921183 ? 80 : 24;
+  let remaining = painted
+    ? 0
+    : church
+      ? 60
+      : feature.id === 494921183
+        ? 80
+        : 24;
   const faces = ring.slice(1).map((b, index) => [ring[index], b] as const);
   if (entrance)
     faces.sort(

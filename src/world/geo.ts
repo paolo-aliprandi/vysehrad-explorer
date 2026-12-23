@@ -1,4 +1,5 @@
 import dataset from '../data/world.json';
+import surroundings from '../data/surroundings.json';
 import terrain from '../data/terrain.json';
 import polygonClipping, { type Pair, type Polygon } from 'polygon-clipping';
 import { inside, indexPolygon } from './polygon';
@@ -31,7 +32,14 @@ const sourceFeatures: {
   points: number[][];
   holes: number[][][];
   tags: Record<string, string | undefined>;
-}[] = dataset.features;
+}[] = [
+  ...dataset.features,
+  // The bounded OSM extract holds only one of the Vltava's three polygons here.
+  ...surroundings.river.map((river) => ({
+    ...river,
+    tags: { natural: 'water', water: 'river' },
+  })),
+];
 export const features: Feature[] = sourceFeatures.map((f) => ({
   ...f,
   points: f.points.map(([x, z]): Point => [x, z]),
@@ -337,9 +345,14 @@ export function meters(tag: string | undefined, fallback: number): number {
   return Number.isFinite(value) && value > 0 && value < 250 ? value : fallback;
 }
 
+const isBoat = (feature: Feature) =>
+  ['houseboat', 'ship'].includes(feature.tags.building ?? '') ||
+  feature.id === 135159169;
+export const boats = features.filter(isBoat);
 export const buildings = features.filter(
   (f) =>
     f.tags.building &&
+    !isBoat(f) &&
     f.points.length >= 4 &&
     ![49810432, 364471135, 49810586, 51700617, 457038757, 457038758].includes(
       f.id,
@@ -487,6 +500,10 @@ export function modelBuildingPart(feature: Feature): Feature {
   };
 }
 export function buildingContainsPart(building: Feature, part: Feature) {
+  const [x, z] = building.points[0],
+    [px, pz] = part.points[0];
+  // No mapped footprint spans this far, so distant pairs need no outline test.
+  if (Math.abs(x - px) > 200 || Math.abs(z - pz) > 200) return false;
   return (
     inside(center(part.points), building.points) ||
     part.points.every(
@@ -795,7 +812,10 @@ export function slavinPrecinct(point: Point, margin = 0) {
   const [u, v] = slavinCoordinates(point);
   return Math.abs(u) < 7.7 + margin && v > -1.9 - margin && v < 6.4 + margin;
 }
-const riverRegions = features.filter((f) => f.tags.water === 'river');
+export const riverRegions = features.filter((f) => f.tags.water === 'river');
+riverRegions.forEach((river) =>
+  [river.points, ...river.holes].forEach(indexPolygon),
+);
 export const riverElevation = rawElevation(-440, 0) + 0.12;
 export const riversideGallery = (() => {
   const road = features.find((feature) => feature.id === 4890563);
@@ -907,7 +927,7 @@ export function riversideGallerySupport(point: Point) {
     underground: true,
   };
 }
-function inRiver(point: Point) {
+export function inRiver(point: Point) {
   return riverRegions.some(
     (river) =>
       inside(point, river.points) &&
@@ -1883,6 +1903,7 @@ function restoreCourtBank(point: Point, height: number, interior?: boolean) {
   if (!onCourtBankTerrain(...point)) return height;
   if (!(interior ?? inside(point, rampartBoundary))) {
     const distance = projectRoute(point, rampartBoundary).distance;
+    if (distance >= 11) return height;
     return (
       height +
       (gradedElevation(...point, false, true, false) - height) *
@@ -1925,8 +1946,9 @@ export function projectRoute(point: Point, points: readonly Point[]) {
     nearestAlong = 0,
     segment = 0,
     fraction = 0;
-  let projected: Point = points[0];
-  let normal: Point = [0, 1];
+  let [px, pz] = points[0],
+    nx = 0,
+    nz = 1;
   for (let i = 1; i < points.length; i++) {
     const a = points[i - 1],
       b = points[i];
@@ -1946,20 +1968,22 @@ export function projectRoute(point: Point, points: readonly Point[]) {
     const separation = (point[0] - x) ** 2 + (point[1] - z) ** 2;
     if (separation < distance) {
       distance = separation;
-      projected = [x, z];
+      px = x;
+      pz = z;
       nearestAlong = along + length * t;
       segment = i - 1;
       fraction = t;
-      normal = [-dz / length, dx / length];
+      nx = -dz / length;
+      nz = dx / length;
     }
     along += length;
   }
   return {
     distance: Math.sqrt(distance),
-    point: projected,
+    point: [px, pz] as Point,
     along: nearestAlong,
     length: along,
-    normal,
+    normal: [nx, nz] as Point,
     segment,
     fraction,
   };
@@ -2112,6 +2136,21 @@ export function foundation(feature: Feature): number {
   return level;
 }
 
+const riverbank = riverElevation + 0.6;
+// Carry the embankment to its drawn shoreline; interpolating towards a sunken
+// riverbed vertex would drag roads and quays below the water.
+function riverbedElevation(x: number, z: number, raw: number) {
+  let sum = 0,
+    count = 0;
+  for (let dx = -5; dx <= 5; dx += 5)
+    for (let dz = -5; dz <= 5; dz += 5)
+      if (!inRiver([x + dx, z + dz])) {
+        sum += Math.max(riverbank, rawElevation(x + dx, z + dz));
+        count++;
+      }
+  return count ? sum / count : Math.min(raw, riverElevation - 0.4);
+}
+
 // Preserve the hill outside building pads and the rampart's level promenade bench.
 function gradedElevation(
   x: number,
@@ -2124,11 +2163,12 @@ function gradedElevation(
     ? rockElevation(x, z, true)
     : softenedLandscape(x, z);
   const raw = upperTerrace ? taborPosternGrade([x, z], landscape) : landscape;
-  if (inRiver([x, z])) return Math.min(raw, riverElevation - 0.4);
+  if (inRiver([x, z])) return riverbedElevation(x, z, raw);
+  const natural = Math.max(riverbank, raw);
   const candidates =
     platformIndex.get(`${Math.floor(x / 20)},${Math.floor(z / 20)}`) ?? [];
   let nearest = 2;
-  let result = raw;
+  let result = natural;
   for (const platform of candidates) {
     if (inside([x, z], platform.feature.points)) {
       result = platform.level;
@@ -2141,7 +2181,8 @@ function gradedElevation(
     );
     if (distance < nearest) {
       nearest = distance;
-      result = raw + (platform.level - raw) * (1 - smooth(distance / 2));
+      result =
+        natural + (platform.level - natural) * (1 - smooth(distance / 2));
     }
   }
   for (const pad of courtPads) {

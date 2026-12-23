@@ -318,10 +318,16 @@ To refresh the snapshot:
 curl --fail 'https://www.openstreetmap.org/api/0.6/map?bbox=14.410,50.0585,14.429,50.070' -o /tmp/vysehrad.osm.xml
 python3 scripts/import_osm.py /tmp/vysehrad.osm.xml
 python3 scripts/import_terrain.py
+python3 scripts/import_surroundings.py
 npx prettier --write src/data/world.json src/data/terrain.json
 ```
 
-The importer uses Python's standard library. It records the retrieval time and
+`import_surroundings.py` reads Overpass for what the bounded extract cannot hold:
+the complete Vltava, the railway, and the streets, houses and greens at the map
+edges (`src/data/surroundings.json`, also ODbL). City blocks beyond that data are
+generated scenery, not mapped buildings.
+
+The importers use Python's standard library. The first records the retrieval time and
 preserves only the tags needed for the scene. Large downloads should use regional
 extracts rather than repeatedly calling the OSM editing API.
 

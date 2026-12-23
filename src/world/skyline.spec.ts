@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { expect, it, vi } from 'vitest';
 import { Materials } from './materials';
+import { outlandSurface } from './shoreline';
 import { makePragueSkyline } from './skyline';
 
-it('grounds the distant castle hill in continuous backdrop terrain rather than a floating hemisphere', () => {
+it('buries the rim of the distant castle hill in the surrounding ground', () => {
   const materials = new Materials();
   const get = vi
     .spyOn(materials, 'get')
@@ -12,33 +13,28 @@ it('grounds the distant castle hill in continuous backdrop terrain rather than a
     );
   const skyline = makePragueSkyline(materials);
   skyline.updateMatrixWorld(true);
-  for (const [x, z] of [
-    [450, 0],
-    [0, 350],
-    [-600, 500],
-  ]) {
-    const origin = new THREE.Vector3(x, 200, z).applyMatrix4(
-      skyline.matrixWorld,
-    );
-    const ray = new THREE.Raycaster(
-      origin,
-      new THREE.Vector3(0, -1, 0),
-      0,
-      400,
-    );
-    const hits = ray.intersectObject(skyline, true);
-    expect(hits.length).toBeGreaterThan(0);
-    expect(hits[0].point.y).toBeLessThan(0);
-  }
-  get.mockRestore();
-  materials.dispose();
+  const bounds = new THREE.Box3();
+  const corner = new THREE.Vector3();
+  let rim = 0;
   skyline.traverse((object) => {
-    if (object instanceof THREE.Mesh) {
-      object.geometry.dispose();
-      const entries = Array.isArray(object.material)
-        ? object.material
-        : [object.material];
-      entries.forEach((material) => material.dispose());
+    if (!(object instanceof THREE.Mesh)) return;
+    const position = object.geometry.attributes.position;
+    for (let i = 0; i < position.count; i++) {
+      corner.fromBufferAttribute(position, i).applyMatrix4(object.matrixWorld);
+      bounds.expandByPoint(corner);
     }
   });
+  skyline.traverse((object) => {
+    if (!(object instanceof THREE.Mesh)) return;
+    const position = object.geometry.attributes.position;
+    for (let i = 0; i < position.count; i++) {
+      corner.fromBufferAttribute(position, i).applyMatrix4(object.matrixWorld);
+      if (corner.y > bounds.min.y + 1) continue;
+      rim++;
+      expect(corner.y).toBeLessThan(outlandSurface(corner.x, corner.z) - 1);
+    }
+  });
+  expect(rim).toBeGreaterThan(20);
+  expect(bounds.max.y).toBeGreaterThan(100);
+  get.mockRestore();
 });

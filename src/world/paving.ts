@@ -31,7 +31,9 @@ import {
   wallThickness,
   type Feature,
   type Point,
+  terrainField,
 } from './geo';
+import { outlandSurface } from './shoreline';
 import { drapedPolygon, ribbonEdges, samplePolyline } from './surfaces';
 import {
   leopoldSidewalks,
@@ -541,7 +543,61 @@ export function pavingSurfaces(features: readonly Feature[]): PavingSurface[] {
       index.set(key, entries);
     }
   }
+  surfaces.push(...sliverPaving(surfaces));
   return surfaces;
+}
+
+/** The fortress keeps its individually surveyed verges. */
+const amongVerges = (x: number, z: number) =>
+  x > -350 && x < 250 && z > -130 && z < 250;
+
+/** Closes grass slivers trapped between a street and its separate sidewalk. */
+function sliverPaving(surfaces: readonly PavingSurface[]): PavingSurface[] {
+  const corner = ([x, z]: Pair) => `${x.toFixed(2)},${z.toFixed(2)}`;
+  const owners = new Map<string, PavingSurface>();
+  let merged: MultiPolygon[] = [];
+  for (const surface of surfaces) {
+    const points = surface.polygons.flat(2);
+    if (
+      points.some(
+        ([x, z]) =>
+          Math.abs(x) > terrainField.maxX || Math.abs(z) > terrainField.maxZ,
+      )
+    )
+      continue;
+    for (const point of points) owners.set(corner(point), surface);
+    merged.push(surface.polygons);
+  }
+  while (merged.length > 1) {
+    const next: MultiPolygon[] = [];
+    for (let i = 0; i < merged.length; i += 8)
+      next.push(polygonBoolean('union', ...merged.slice(i, i + 8)));
+    merged = next;
+  }
+  return (merged[0] ?? []).flatMap((polygon) =>
+    polygon.slice(1).flatMap((ring) => {
+      let area = 0,
+        perimeter = 0;
+      for (let i = 1; i < ring.length; i++) {
+        const [a, b] = [ring[i - 1], ring[i]];
+        area += (a[0] * b[1] - b[0] * a[1]) / 2;
+        perimeter += Math.hypot(b[0] - a[0], b[1] - a[1]);
+      }
+      area = Math.abs(area);
+      const surveyed = ring.some(([x, z]) => amongVerges(x, z));
+      const owner = ring
+        .map((point) => owners.get(corner(point)))
+        .find(Boolean);
+      if (
+        surveyed ||
+        !owner ||
+        (area > 6 && (area > 25 || (2 * area) / perimeter > 0.8))
+      )
+        return [];
+      const filling: Polygon = [ring];
+      return [{ ...owner, polygons: [filling] }];
+    }),
+  );
 }
 
 export function pavingGeometry(surface: PavingSurface) {
@@ -560,7 +616,10 @@ export function pavingGeometry(surface: PavingSurface) {
       0.055,
       road
         ? (x, z) => retainedStreetSurfaceElevation(road, [x, z])
-        : (x, z) => featureElevation(feature, [x, z]),
+        : (x, z) =>
+            Math.abs(x) > terrainField.maxX || Math.abs(z) > terrainField.maxZ
+              ? outlandSurface(x, z)
+              : featureElevation(feature, [x, z]),
       rings.slice(1),
       !!road,
       [
@@ -582,7 +641,11 @@ export function pavingGeometry(surface: PavingSurface) {
       normal.crossVectors(ab.subVectors(b, a), ac.subVectors(c, a));
       if (
         feature.tags.highway !== 'steps' &&
-        Math.hypot(normal.x, normal.z) > Math.abs(normal.y) * 0.55
+        Math.hypot(normal.x, normal.z) >
+          Math.abs(normal.y) *
+            (amongVerges((a.x + b.x + c.x) / 3, (a.z + b.z + c.z) / 3)
+              ? 0.55
+              : 1.2)
       )
         continue;
       for (const point of [a, b, c]) vertices.push(point.x, point.y, point.z);

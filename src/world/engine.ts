@@ -56,6 +56,7 @@ import {
   explorationPaths as paths,
   hillDetail,
   onHillDetail,
+  shadeGround,
   splitRockySlopes,
 } from './landscape';
 import {
@@ -86,7 +87,9 @@ import {
   retainedStreetTerrain,
 } from './surfaces';
 import {
+  buildingEntrance,
   decorateBuilding,
+  hasPaintedFacade,
   makeGate,
   makeStreetFurniture,
   makeCemetery,
@@ -109,6 +112,23 @@ import {
   leopoldInteriorPaving,
 } from './reference-details';
 import { makeNuselskyBridge } from './bridge';
+import { makeRailway } from './railway';
+import { corniceColor, flatRoofColor, makeCity, occupied } from './city';
+import {
+  footprintFill,
+  houseWalls,
+  levelRoof,
+  perimeterRoof,
+  ridgeAcross,
+} from './houses';
+import {
+  cutAtShoreline,
+  makeBoats,
+  outlandElevation,
+  outlandGeometry,
+  quayCoping,
+  riverGeometry,
+} from './shoreline';
 import { makeRiversideGallery } from './gallery';
 import { makePassages, makeApproach } from './passages';
 import { makeSiteDetails, pevnostiHedges } from './site-details';
@@ -171,6 +191,7 @@ import {
   projectRoute,
   stairFlights,
   riverElevation,
+  inRiver,
   foundation,
   gardenPortal,
   casemateUphillExit,
@@ -283,6 +304,7 @@ export function roof(
   height: number,
   kind: string,
   uphill?: Point,
+  across = false,
 ) {
   const frame = orientedBounds(points);
   const local = points.map(
@@ -386,7 +408,8 @@ export function roof(
       maxX = Math.max(...xs);
     const minZ = Math.min(...zs),
       maxZ = Math.max(...zs);
-    const axis = maxX - minX > maxZ - minZ ? 1 : 0;
+    const wide = maxX - minX > maxZ - minZ;
+    const axis = wide !== across ? 1 : 0;
     const mid = axis === 0 ? (minX + maxX) / 2 : (minZ + maxZ) / 2;
     const half = axis === 0 ? (maxX - minX) / 2 : (maxZ - minZ) / 2;
     // Split at the ridge so triangulation preserves the two roof planes.
@@ -429,7 +452,8 @@ export function roof(
   geometry.translate(frame.center[0], 0, frame.center[1]);
   const halfX = Math.max(...ring.map((p) => Math.abs(p[0])));
   const halfZ = Math.max(...ring.map((p) => Math.abs(p[1])));
-  const axis = halfX > halfZ ? 1 : 0;
+  const wide = halfX > halfZ;
+  const axis = wide !== across ? 1 : 0;
   const half = axis === 0 ? halfX : halfZ;
   const boundaryHeight = (p: Point) => {
     if (kind === 'pyramidal' || kind === 'conical') return base;
@@ -487,6 +511,19 @@ export function roof(
   return { surface: geometry, fascia };
 }
 
+/** Restores hard shading on the vertical earth faces added by terrain cuts. */
+function flattenCutFaces(geometry: THREE.BufferGeometry) {
+  if (geometry.index) return;
+  const flat = geometry.clone();
+  flat.computeVertexNormals();
+  const faces = flat.attributes.normal,
+    normals = geometry.attributes.normal;
+  for (let i = 0; i < faces.count; i++)
+    if (Math.abs(faces.getY(i)) < 0.2)
+      normals.setXYZ(i, faces.getX(i), faces.getY(i), faces.getZ(i));
+  flat.dispose();
+}
+
 export class World {
   private scene = new THREE.Scene();
   private camera = new THREE.PerspectiveCamera(
@@ -499,7 +536,6 @@ export class World {
   private sunlight = new THREE.DirectionalLight('#ffe2b9', 2.8);
   private ambient = new THREE.HemisphereLight('#c8dcea', '#75805c', 1.2);
   private sky = paintedSky();
-  private surfaceMaterials = new Materials();
   private riverMaterial = paintedWater();
   private sunDirection = new THREE.Vector3(-220, 340, 180).normalize();
   private avatar = new THREE.Group();
@@ -629,6 +665,7 @@ export class World {
   private fps = 60;
   private clock = 0;
   private readonly mobile = window.matchMedia('(pointer: coarse)').matches;
+  private surfaceMaterials = new Materials(!this.mobile);
 
   constructor(
     private host: HTMLElement,
@@ -732,6 +769,9 @@ export class World {
     makeCemetery(this.batch.bind(this));
     makeEnclosureDetails(this.batch.bind(this));
     makeNuselskyBridge(this.batch.bind(this));
+    makeRailway(this.batch.bind(this));
+    makeBoats(this.batch.bind(this));
+    this.scene.add(yield* makeCity(this.surfaceMaterials, roof, this.mobile));
     makeRiversideGallery(this.batch.bind(this));
     this.makeTrees();
     yield 'Planting the grounds…';
@@ -1029,13 +1069,6 @@ export class World {
     this.batches.clear();
   }
 
-  private batchGround(color: string, geometry: THREE.BufferGeometry) {
-    clipTerrainAtArcades(geometry, false, false);
-    const { ground, rock } = splitRockySlopes(geometry);
-    this.batch(color, ground, 'grass');
-    if (rock) this.batch('#a29a87', rock, 'rock');
-  }
-
   private *makeTerrain(): Generator<string, void> {
     yield 'Shaping the terrain…';
     const terrain = new THREE.PlaneGeometry(
@@ -1124,6 +1157,8 @@ export class World {
     const gardenBanks = gardenBankTerrain();
     const { geometries: streetBeds, heightAt: streetFloor } =
       retainedStreetTerrain();
+    const material = this.surfaceMaterials.get('grass', '#ffffff').clone();
+    material.vertexColors = true;
     for (const surface of [
       terrain,
       ...detailed,
@@ -1134,36 +1169,24 @@ export class World {
     ]) {
       yield 'Shaping the terrain…';
       const positions = surface.attributes.position;
-      const colors = [];
-      for (let i = 0; i < positions.count; i++) {
-        const x = positions.getX(i),
-          z = positions.getZ(i);
-        const y =
-          surface === courtBanks ||
-          surface === cliffs ||
-          surface === gardenBanks ||
-          streetBeds.includes(surface)
-            ? positions.getY(i)
-            : unretainedElevation(x, z);
-        positions.setY(i, y);
-        const color = new THREE.Color(y > 25 ? '#9ebc6c' : '#b5bb87');
-        color.multiplyScalar(0.96 + 0.04 * Math.sin(x * 0.035 + z * 0.045));
-        colors.push(color.r, color.g, color.b);
-      }
-      surface.setAttribute(
-        'color',
-        new THREE.Float32BufferAttribute(colors, 3),
-      );
+      for (let i = 0; i < positions.count; i++)
+        if (![courtBanks, cliffs, gardenBanks, ...streetBeds].includes(surface))
+          positions.setY(
+            i,
+            unretainedElevation(positions.getX(i), positions.getZ(i)),
+          );
+      shadeGround(surface, unretainedElevation);
       clipTerrainAtArcades(
         surface,
         true,
         !streetBeds.includes(surface),
         streetFloor,
       );
-      surface.computeVertexNormals();
+      if (streetBeds.includes(surface)) surface.computeVertexNormals();
+      else flattenCutFaces(surface);
+      const bank = cutAtShoreline(surface);
+      if (bank) this.batch('#aaa28f', bank, 'stone');
       worldUVs(surface, 'grass');
-      const material = this.surfaceMaterials.get('grass', '#ffffff').clone();
-      material.vertexColors = true;
       const mesh = new THREE.Mesh(surface, material);
       mesh.name = 'Terrain';
       // Constructed soil banks are not exposed rock faces.
@@ -1186,20 +1209,22 @@ export class World {
       mesh.receiveShadow = true;
       this.blockers.push(mesh);
     }
-    const riverFeature = features.find(
-      (feature) => feature.tags.water === 'river',
+    yield 'Shaping the riverside…';
+    const outland = outlandGeometry();
+    shadeGround(outland, outlandElevation);
+    const farBank = cutAtShoreline(outland);
+    if (farBank) this.batch('#aaa28f', farBank, 'stone');
+    worldUVs(outland, 'grass');
+    const horizon = new THREE.Mesh(
+      compactGeometry(outland, this.mobile),
+      material,
     );
-    if (!riverFeature) throw new Error('The mapped river polygon is missing.');
-    const riverShape = shape(riverFeature.points);
-    riverShape.holes = riverFeature.holes.map(
-      (ring) => new THREE.Path(ring.map(([x, z]) => new THREE.Vector2(x, -z))),
-    );
-    const river = new THREE.Mesh(
-      new THREE.ShapeGeometry(riverShape),
-      this.riverMaterial,
-    );
-    river.rotation.x = -Math.PI / 2;
-    river.position.set(0, riverElevation, 0);
+    horizon.name = 'Surrounding ground';
+    this.scene.add(horizon);
+    this.batch('#b9b19d', quayCoping(), 'stone');
+    const river = new THREE.Mesh(riverGeometry(), this.riverMaterial);
+    river.name = 'Vltava';
+    river.position.y = riverElevation;
     this.scene.add(river);
   }
 
@@ -1212,21 +1237,6 @@ export class World {
       if (completed++ % 16 === 0) yield 'Building the landscape…';
       const { tags, points } = feature;
       if (points.length < 4) continue;
-      if (
-        tags.leisure === 'park' ||
-        tags.leisure === 'garden' ||
-        tags.landuse === 'grass' ||
-        tags.landuse === 'cemetery'
-      )
-        this.batchGround(
-          tags.landuse === 'cemetery' ? '#73805a' : '#7b8959',
-          groundPolygon(points, 0.025, elevation, [
-            ...feature.holes,
-            ...retainedStreetAreas.map((area) => area.polygon),
-            ...exposedRocks.map((rock) => rock.points),
-            ...riversideGallery.approaches.map((approach) => approach.polygon),
-          ]),
-        );
       if (tags.natural === 'bare_rock')
         this.batch(
           '#807c74',
@@ -1440,7 +1450,13 @@ export class World {
         geometries: THREE.BufferGeometry[];
       }
     >();
-    for (const surface of pavingSurfaces([...paths, upperPromenadePaving])) {
+    for (const surface of pavingSurfaces([
+      // The railway bridge carries its own walkways above the water.
+      ...paths.filter(
+        (path) => !path.tags.bridge || !path.points.some(inRiver),
+      ),
+      upperPromenadePaving,
+    ])) {
       yield 'Connecting streets and sidewalks…';
       const geometry = pavingGeometry(surface);
       if (!geometry.attributes.position.count) {
@@ -1473,7 +1489,7 @@ export class World {
     this.scene.add(group);
   }
 
-  private makeBuilding(feature: Feature) {
+  private makeBuilding(feature: Feature, site = feature.id) {
     if (feature.id === informationCentre.building.id) {
       makeInformationCentre(this.batch.bind(this));
       return;
@@ -1497,10 +1513,18 @@ export class World {
       return;
     }
     const footprint = orientedBounds(points);
+    const neighbour = (point: Point) => occupied(point, parent?.id ?? site);
+    // Angled and courtyard houses get eaves along every wing.
+    const winged =
+      !tags['building:part'] &&
+      !['flat', 'pyramidal', 'conical', 'skillion', 'dome'].includes(
+        tags['roof:shape'] ?? '',
+      ) &&
+      (feature.holes.length > 0 || footprintFill(points) < 0.8);
     const roofKind =
       tags['roof:shape'] ??
-      (feature.holes.length
-        ? 'flat'
+      (winged
+        ? 'gabled'
         : footprint.width < 65 && footprint.depth < 35
           ? 'gabled'
           : 'flat');
@@ -1531,21 +1555,70 @@ export class World {
             ...samplePolyline(points, 0.8).map((p) => elevation(...p)),
           ) - 1;
     const top = ground + minHeight + wallHeight;
-    const geometry =
-      feature.id === lawrenceKioskSite.building.id
+    const sacred = tags.building === 'church' || color === '#52514f';
+    const painted = hasPaintedFacade(feature, wallHeight, neighbour);
+    const entrance = buildingEntrance(feature, wallHeight);
+    if (painted) {
+      const walls = houseWalls(points, feature.holes, {
+        seed: Math.abs(feature.id) % 97,
+        ground: ground + minHeight,
+        bottom,
+        top,
+        neighbour,
+        sample: upperElevation,
+        door: entrance,
+      });
+      this.batch(color, walls.windows, 'facade');
+      this.batch(color, walls.plain, 'plaster');
+      this.batch(corniceColor, walls.cornice, 'plaster');
+      if (minHeight > 0)
+        this.batch(color, levelRoof(points, feature.holes, bottom), 'plaster');
+    }
+    if (!sacred && roofHeight === 0)
+      this.batch(
+        flatRoofColor,
+        levelRoof(points, feature.holes, painted ? top - 0.45 : top + 0.03),
+        'asphalt',
+      );
+    const geometry = painted
+      ? null
+      : feature.id === lawrenceKioskSite.building.id
         ? kioskBuildingGeometry(feature, bottom, top)
         : new THREE.ExtrudeGeometry(shape(points, feature.holes), {
             depth: top - bottom,
             bevelEnabled: false,
           });
-    geometry.rotateX(-Math.PI / 2);
-    geometry.translate(0, bottom, 0);
-    this.batch(
-      color === '#52514f' ? '#565a55' : color,
-      geometry,
-      tags.building === 'church' || color === '#52514f' ? 'stone' : 'plaster',
-    );
-    if (roofHeight > 0) {
+    if (geometry) {
+      geometry.rotateX(-Math.PI / 2);
+      geometry.translate(0, bottom, 0);
+      this.batch(
+        color === '#52514f' ? '#565a55' : color,
+        geometry,
+        sacred ? 'stone' : 'plaster',
+      );
+    }
+    const wings =
+      roofHeight > 0 && winged
+        ? perimeterRoof(points, feature.holes, top, neighbour)
+        : null;
+    if (wings) {
+      this.batch(
+        tags['roof:colour']?.match(/^#[0-9a-f]{6}$/i)
+          ? tags['roof:colour']
+          : '#a8775c',
+        wings.slopes,
+        'slate',
+      );
+      this.batch(color, wings.gables, 'plaster');
+      this.batch(flatRoofColor, wings.deck, 'asphalt');
+    } else if (roofHeight > 0 && feature.holes.length) {
+      // Too intricate to pitch: cover the wings but leave the court open.
+      this.batch(
+        flatRoofColor,
+        levelRoof(points, feature.holes, painted ? top - 0.45 : top + 0.03),
+        'asphalt',
+      );
+    } else if (roofHeight > 0) {
       let uphill: Point | undefined;
       if ([511065344, 511065345].includes(feature.id)) {
         const nave = parts.find((part) => part.id === 454748869);
@@ -1554,7 +1627,14 @@ export class World {
         const naveCenter = center(nave.points);
         uphill = [naveCenter[0] - x, naveCenter[1] - z];
       }
-      const covering = roof(points, top, roofHeight, roofKind, uphill);
+      const covering = roof(
+        points,
+        top,
+        roofHeight,
+        roofKind,
+        uphill,
+        !tags['building:part'] && ridgeAcross(points, neighbour),
+      );
       this.batch(
         tags['roof:colour']?.match(/^#[0-9a-f]{6}$/i)
           ? tags['roof:colour']
@@ -1580,6 +1660,8 @@ export class World {
         ground + minHeight,
         wallHeight,
         this.batch.bind(this),
+        painted,
+        entrance,
       );
     if ([49810437, 49810440, 49810441].includes(feature.id))
       makeCanonGables(feature, ground, wallHeight, this.batch.bind(this));
@@ -3868,6 +3950,24 @@ export class World {
     );
     if (Math.abs(fov - this.camera.fov) > 0.01) {
       this.camera.fov = fov;
+      this.camera.updateProjectionMatrix();
+    }
+    // A farther near plane aloft keeps distant roofs and walls from flickering.
+    const near = this.indoorReturn
+      ? 0.3
+      : THREE.MathUtils.clamp(
+          (this.camera.position.y / environmentScale -
+            elevation(
+              this.camera.position.x / environmentScale,
+              this.camera.position.z / environmentScale,
+            ) -
+            8) *
+            0.1,
+          0.3,
+          4,
+        );
+    if (Math.abs(near - this.camera.near) > this.camera.near * 0.1) {
+      this.camera.near = near;
       this.camera.updateProjectionMatrix();
     }
     this.camera.lookAt(
