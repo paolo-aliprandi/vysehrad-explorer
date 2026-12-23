@@ -51,7 +51,7 @@ export function stepWalker(
     const allowance =
       grounded && velocity <= 0
         ? world.steps(next)
-          ? 0.48 / scale
+          ? 0.6 / scale
           : step
         : 0.02;
     if (floor > height + allowance) return;

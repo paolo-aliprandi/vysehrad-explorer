@@ -40,6 +40,14 @@ def join_rings(segments):
             print("An incomplete multipolygon ring was omitted; no artificial closing edge added.")
     return complete
 
+def paved_area(tags):
+    """Treat an `area:highway` outline as the walkable area it maps."""
+    kind = tags.get("area:highway")
+    if "highway" in tags or kind not in ("pedestrian", "footway"):
+        return tags
+    return {**tags, "highway": kind, "area": "yes"}
+
+
 def contains(point, ring):
     x, y = point
     result = False
@@ -69,7 +77,7 @@ def main():
         "amenity", "shop", "man_made", "disused:man_made", "backrest", "seats", "outdoor_seating",
     )
     for way in xml.findall("way"):
-        tags = {t.attrib["k"]: t.attrib["v"] for t in way.findall("tag")}
+        tags = paved_area({t.attrib["k"]: t.attrib["v"] for t in way.findall("tag")})
         if not (
             "building" in tags or "building:part" in tags or "highway" in tags
             or tags.get("barrier") in ("wall", "city_wall", "retaining_wall", "fence")
@@ -90,12 +98,14 @@ def main():
         })
     ways = {way.attrib["id"]: way for way in xml.findall("way")}
     for relation in xml.findall("relation"):
-        tags = {t.attrib["k"]: t.attrib["v"] for t in relation.findall("tag")}
+        tags = paved_area({t.attrib["k"]: t.attrib["v"] for t in relation.findall("tag")})
+        if "highway" in tags:
+            tags["area"] = "yes"
         if tags.get("type") != "multipolygon" or not (
             tags.get("natural") in ("water", "wood", "scrub", "bare_rock")
             or tags.get("landuse") in ("grass", "forest", "cemetery")
             or tags.get("leisure") in ("park", "garden")
-            or "building" in tags or "building:part" in tags
+            or "building" in tags or "building:part" in tags or "highway" in tags
         ):
             continue
         rings = {"outer": [], "inner": []}

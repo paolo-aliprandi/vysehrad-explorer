@@ -40,9 +40,20 @@ test('renders coherent paving at Charles IV, the rotunda street and ramparts, pr
       inspect('return w.adventureModels.enemies.filter(e=>e.visible).length;'),
     )
     .toBe(24);
+  // One merged mesh per surface OpenStreetMap records keeps draw calls low.
   expect(
-    await inspect('return w.scene.getObjectByName("Paving").children.length;'),
-  ).toBe(2);
+    await inspect(
+      'return w.scene.getObjectByName("Paving").children.map(m=>m.name).sort();',
+    ),
+  ).toEqual([
+    'Paving: asphalt',
+    'Paving: cobble',
+    'Paving: gravel',
+    'Paving: metal',
+    'Paving: sett',
+    'Paving: slab',
+    'Paving: wood',
+  ]);
   expect(
     await inspect(`
     return {
@@ -493,7 +504,6 @@ test('renders coherent paving at Charles IV, the rotunda street and ramparts, pr
     });
     return {materials,street};
   `);
-  expect(streetChecks.materials).toHaveLength(2);
   expect(streetChecks.materials).toContainEqual({
     name: 'Paving: cobble',
     color: 'b2b5ae',

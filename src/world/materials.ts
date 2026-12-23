@@ -10,6 +10,8 @@ export type MaterialKind =
   | 'terracotta'
   | 'brick'
   | 'cobble'
+  | 'sett'
+  | 'slab'
   | 'asphalt'
   | 'mosaic'
   | 'fresco'
@@ -301,7 +303,13 @@ export class Materials {
       return seed / 4294967296;
     };
     const mortar =
-      kind === 'brick' ? '#9c978d' : kind === 'cobble' ? '#8e938d' : '#b0b0a7';
+      kind === 'brick'
+        ? '#9c978d'
+        : kind === 'cobble'
+          ? '#8e938d'
+          : kind === 'sett'
+            ? '#a5a49b'
+            : '#b0b0a7';
     context.fillStyle = mortar;
     context.fillRect(0, 0, 512, 512);
     if (['stone', 'brick', 'cobble', 'slate'].includes(kind)) {
@@ -433,6 +441,23 @@ export class Materials {
       context.beginPath();
       context.arc(256, 256, 20, 0, Math.PI * 2);
       context.fill();
+    } else if (kind === 'sett' || kind === 'slab') {
+      const size = kind === 'sett' ? 32 : 128;
+      for (let row = 0; row < 512 / size; row++)
+        for (let col = -1; col < 512 / size; col++) {
+          const shade = Math.round(
+            (kind === 'sett' ? 200 : 214) +
+              random() * (kind === 'sett' ? 46 : 24),
+          );
+          const gap = kind === 'sett' ? 2 : 1;
+          context.fillStyle = `rgb(${shade},${shade - 1},${shade - 5})`;
+          context.fillRect(
+            col * size + (kind === 'slab' ? ((row % 2) * size) / 2 : 0) + gap,
+            row * size + gap,
+            size - gap * 2,
+            size - gap * 2,
+          );
+        }
     } else if (kind === 'mosaic') {
       for (let row = 0; row < 32; row++)
         for (let col = 0; col < 32; col++) {
@@ -462,7 +487,9 @@ export class Materials {
           1 + random() * (kind === 'asphalt' ? 1 : 2),
         );
       }
-    if (!['mosaic', 'cobble', 'gravel', 'asphalt'].includes(kind))
+    if (
+      !['mosaic', 'cobble', 'sett', 'slab', 'gravel', 'asphalt'].includes(kind)
+    )
       brushWash(context, random, kind);
     if (kind === 'rock') {
       for (let i = 0; i < 38; i++) {
@@ -646,13 +673,13 @@ export function worldUVs(geometry: THREE.BufferGeometry, kind: MaterialKind) {
         ? 8
         : kind === 'grass'
           ? 12
-          : kind === 'mosaic'
+          : kind === 'mosaic' || kind === 'slab'
             ? 2
             : kind === 'gravel'
               ? 3
               : kind === 'slate'
                 ? 1.7
-                : kind === 'cobble'
+                : kind === 'cobble' || kind === 'sett'
                   ? 1.7
                   : kind === 'brick'
                     ? 1.4

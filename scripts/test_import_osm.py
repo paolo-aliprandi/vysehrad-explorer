@@ -37,6 +37,40 @@ class MultipolygonTests(unittest.TestCase):
             self.assertEqual(features[1]["tags"]["footway"], "sidewalk")
             self.assertEqual(features[2]["tags"]["sidewalk:both"], "separate")
 
+    def test_imports_pedestrian_squares_mapped_as_outlines(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            source = root / "source.osm.xml"
+            source.write_text("""<osm>
+              <bounds minlon="14.410" minlat="50.0585" maxlon="14.429" maxlat="50.070"/>
+              <node id="1" lat="50.0645" lon="14.4205"/>
+              <node id="2" lat="50.0645" lon="14.4206"/>
+              <node id="3" lat="50.0646" lon="14.4206"/>
+              <way id="10"><nd ref="1"/><nd ref="2"/><nd ref="3"/><nd ref="1"/>
+                <tag k="area:highway" v="footway"/><tag k="surface" v="asphalt"/>
+              </way>
+              <way id="11"><nd ref="1"/><nd ref="2"/><nd ref="3"/><nd ref="1"/></way>
+              <way id="12"><nd ref="1"/><nd ref="2"/><nd ref="3"/><nd ref="1"/>
+                <tag k="area:highway" v="residential"/>
+              </way>
+              <relation id="20"><member type="way" ref="11" role="outer"/>
+                <tag k="type" v="multipolygon"/><tag k="highway" v="pedestrian"/>
+                <tag k="surface" v="sett"/>
+              </relation>
+            </osm>""")
+            with patch.object(import_osm, "ROOT", root), patch.object(
+                import_osm.sys, "argv", ["import_osm.py", str(source)]
+            ):
+                import_osm.main()
+            features = json.loads((root / "src/data/world.json").read_text())["features"]
+            self.assertEqual(
+                [(f["id"], f["tags"]) for f in features],
+                [
+                    (10, {"highway": "footway", "surface": "asphalt", "area": "yes"}),
+                    (-200, {"highway": "pedestrian", "surface": "sett", "area": "yes"}),
+                ],
+            )
+
     def test_imports_tennis_grounds_and_stair_metadata(self):
         with tempfile.TemporaryDirectory() as folder:
             root = pathlib.Path(folder)

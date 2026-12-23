@@ -78,7 +78,85 @@ export function landscapePaths(feature: Feature): Feature[] {
 }
 export const explorationPaths = paths.flatMap(landscapePaths);
 
+/** Cuts triangles that straddle the rampart so rock meets it cleanly. */
+function splitAtRampart(source: THREE.BufferGeometry) {
+  const indices: number[] = source.index
+    ? Array.from(source.index.array)
+    : Array.from({ length: source.attributes.position.count }, (_, i) => i);
+  const attributes = Object.entries(source.attributes).map(
+    ([name, attribute]) => ({
+      name,
+      size: attribute.itemSize,
+      values: Array.from(
+        { length: attribute.count * attribute.itemSize },
+        (_, i) =>
+          attribute.getComponent(
+            Math.floor(i / attribute.itemSize),
+            i % attribute.itemSize,
+          ),
+      ),
+    }),
+  );
+  const { values: positions } = attributes.find(
+    ({ name }) => name === 'position',
+  )!;
+  const exposed = new Map<number, boolean>();
+  const isExposed = (i: number) => {
+    let known = exposed.get(i);
+    if (known === undefined) {
+      known = onExposedRampartBank([positions[i * 3], positions[i * 3 + 2]]);
+      exposed.set(i, known);
+    }
+    return known;
+  };
+  const size = (a: number, b: number) =>
+    Math.hypot(
+      positions[a * 3] - positions[b * 3],
+      positions[a * 3 + 2] - positions[b * 3 + 2],
+    );
+  const middles = new Map<string, number>();
+  const middle = (a: number, b: number) => {
+    const key = a < b ? `${a},${b}` : `${b},${a}`;
+    let index = middles.get(key);
+    if (index === undefined) {
+      index = positions.length / 3;
+      for (const { size, values } of attributes)
+        for (let i = 0; i < size; i++)
+          values.push((values[a * size + i] + values[b * size + i]) / 2);
+      middles.set(key, index);
+    }
+    return index;
+  };
+  const result: number[] = [];
+  const pending = indices;
+  while (pending.length) {
+    const c = pending.pop()!,
+      b = pending.pop()!,
+      a = pending.pop()!;
+    const mixed =
+      isExposed(a) !== isExposed(b) || isExposed(b) !== isExposed(c);
+    const [ab, bc, ca] = [size(a, b), size(b, c), size(c, a)];
+    const longest = Math.max(ab, bc, ca);
+    if (!mixed || longest < 0.6) result.push(a, b, c);
+    else if (longest === ab) {
+      const m = middle(a, b);
+      pending.push(a, m, c, m, b, c);
+    } else if (longest === bc) {
+      const m = middle(b, c);
+      pending.push(a, b, m, a, m, c);
+    } else {
+      const m = middle(c, a);
+      pending.push(a, b, m, m, b, c);
+    }
+  }
+  if (!middles.size) return;
+  for (const { name, size, values } of attributes)
+    source.setAttribute(name, new THREE.Float32BufferAttribute(values, size));
+  source.setIndex(result);
+}
+
 export function splitRockySlopes(source: THREE.BufferGeometry) {
+  splitAtRampart(source);
   const positions = source.attributes.position,
     indices = source.index;
   const grass: number[] = [],

@@ -6,11 +6,11 @@ import {
   safePosition,
   spawn,
   initialHeading,
-  standingElevation,
   streetFrontages,
   spickaShop,
   type Point,
 } from './geo';
+import { walkingElevation } from './stairs';
 import type { Materials } from './materials';
 import { buildingEntrance } from './architecture';
 import { visitorRouteClear } from './pedestrians';
@@ -422,7 +422,7 @@ export class Adventure {
       .filter(
         (item) =>
           Math.hypot(item.point[0] - point[0], item.point[1] - point[1]) < 3 &&
-          Math.abs(standingElevation(item.point) - height) < 1.4 &&
+          Math.abs(walkingElevation(item.point) - height) < 1.4 &&
           clear(point, item.point),
       )
       .sort(
@@ -515,7 +515,7 @@ export class Adventure {
         distance = Math.hypot(dx, dz);
       if (
         distance > 2.8 / scale ||
-        Math.abs(standingElevation(enemy.point) - height) > 1.4 / scale ||
+        Math.abs(walkingElevation(enemy.point) - height) > 1.4 / scale ||
         (distance > 0.01 &&
           (dx * Math.sin(yaw) - dz * Math.cos(yaw)) / distance < 0.2) ||
         !clear(point, enemy.point)
@@ -616,7 +616,7 @@ export class Adventure {
         player[1] - enemy.point[1],
       );
       const sameLevel =
-        Math.abs(standingElevation(enemy.point) - height) < 1.4 / scale;
+        Math.abs(walkingElevation(enemy.point) - height) < 1.4 / scale;
       if (enemy.rethink === 0 && enemy.windup === 0) {
         enemy.rethink = 0.5 + (index % 4) * 0.1;
         const civilian = civilians
@@ -629,7 +629,7 @@ export class Adventure {
               ) <
                 14 / scale &&
               Math.abs(
-                standingElevation(item.point) - standingElevation(enemy.point),
+                walkingElevation(item.point) - walkingElevation(enemy.point),
               ) <
                 1.4 / scale,
           )
@@ -978,7 +978,7 @@ export function makeAdventureModels(materials: Materials, scale: number) {
     model.scale.setScalar(1 / scale);
     model.position.set(
       item.point[0],
-      standingElevation(item.point) + 0.05,
+      walkingElevation(item.point) + 0.05,
       item.point[1],
     );
     group.add(model);
@@ -1000,11 +1000,7 @@ export function makeAdventureModels(materials: Materials, scale: number) {
     );
     model.add(pole, flag);
     model.scale.setScalar(1 / scale);
-    model.position.set(
-      item.view[0],
-      standingElevation(item.view),
-      item.view[1],
-    );
+    model.position.set(item.view[0], walkingElevation(item.view), item.view[1]);
     group.add(model);
     return { model, flag };
   });
@@ -1025,7 +1021,7 @@ export function makeAdventureModels(materials: Materials, scale: number) {
     model.scale.setScalar(1 / scale);
     model.position.set(
       house.point[0],
-      standingElevation(house.point),
+      walkingElevation(house.point),
       house.point[1],
     );
     group.add(model);
@@ -1045,7 +1041,7 @@ export function makeAdventureModels(materials: Materials, scale: number) {
     model.scale.setScalar(1 / scale);
     model.position.set(
       shop.point[0],
-      standingElevation(shop.point),
+      walkingElevation(shop.point),
       shop.point[1],
     );
     group.add(model);
@@ -1067,7 +1063,7 @@ export function makeAdventureModels(materials: Materials, scale: number) {
     model.scale.setScalar(1 / scale);
     model.position.set(
       item.point[0],
-      standingElevation(item.point),
+      walkingElevation(item.point),
       item.point[1],
     );
     group.add(model);

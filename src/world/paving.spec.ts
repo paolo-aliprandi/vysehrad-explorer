@@ -23,6 +23,7 @@ import {
   pavingGeometry,
   pavingStyle,
   pavingSurfaces,
+  dropFragments,
 } from './paving';
 import { makeLeopoldInteriorSidewalks } from './reference-details';
 import {
@@ -224,7 +225,7 @@ describe('rationalized paving', () => {
   it('keeps Leopold, the rotunda branch and cathedral streets cobbled while preserving separate gravel park paths', () => {
     const roads = [
       4646722, 5016653, 587280816, 494921190, 494921191, 370193790, 494921186,
-      163474148, 542561044,
+      163474148,
     ].map(way);
     const surfaces = pavingSurfaces(roads);
     for (const road of roads) {
@@ -234,9 +235,7 @@ describe('rationalized paving', () => {
           .every(
             (s) =>
               s.style.kind ===
-              ([494921186, 163474148, 542561044].includes(road.id)
-                ? 'gravel'
-                : 'cobble'),
+              ([494921186, 163474148].includes(road.id) ? 'gravel' : 'cobble'),
           ),
       ).toBe(true);
       expect(surfaces.some((s) => s.feature.id === road.id)).toBe(true);
@@ -369,9 +368,10 @@ describe('rationalized paving', () => {
       163474146, 163474152, 483924012, 483924013, 483924014, 542547545,
     ].map(way);
     const surfaces = pavingSurfaces(features);
-    expect(surfaces.every((surface) => surface.style.kind === 'gravel')).toBe(
-      true,
-    );
+    for (const { feature, style } of surfaces)
+      expect(style.kind).toBe(
+        feature.tags.surface === 'paving_stones' ? 'slab' : 'gravel',
+      );
     let overlap = 0;
     for (let i = 0; i < surfaces.length; i++)
       for (let j = i + 1; j < surfaces.length; j++)
@@ -503,8 +503,7 @@ describe('rationalized paving', () => {
         ]),
       ),
     ).toBeLessThan(0.001);
-    expect(pavingStyle(feature).kind).toBe(pavingStyle(way(4646722)).kind);
-    expect(pavingStyle(feature).color).toBe(pavingStyle(way(4646722)).color);
+    expect(pavingStyle(feature).kind).toBe('slab');
   });
 
   it('joins parallel street-side paving into the carriageway without grass seams or a mismatched mosaic stripe', () => {
@@ -543,4 +542,19 @@ describe('rationalized paving', () => {
     }
     expect(joined).toBeGreaterThan(5);
   });
+});
+
+it('drops loose shards but keeps paving joined to the network', () => {
+  const triangle = (x: number, size: number) => [
+    ...[x, 0, 0],
+    ...[x, 0, size],
+    ...[x + size, 0, 0],
+  ];
+  const path = triangle(0, 4),
+    joined = triangle(4, 1),
+    shard = triangle(20, 1);
+  expect(dropFragments([...path, ...joined, ...shard])).toEqual([
+    ...path,
+    ...joined,
+  ]);
 });

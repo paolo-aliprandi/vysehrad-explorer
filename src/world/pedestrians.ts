@@ -1,12 +1,12 @@
 import {
   blocked,
   gateBuildings,
-  standingElevation,
   streetFrontages,
   streetFurniture,
   gardenBenchIds,
   type Point,
 } from './geo';
+import { walkingElevation } from './stairs';
 import { explorationPaths as paths } from './landscape';
 import { kioskSites } from './kiosks';
 
@@ -114,13 +114,13 @@ export function visitorRouteClear(a: Point, b: Point) {
 
 function scanVisitorRoute(a: Point, b: Point) {
   const steps = Math.max(1, Math.ceil(distance(a, b) / 0.6));
-  let previous = standingElevation(a);
+  let previous = walkingElevation(a);
   for (let i = 0; i <= steps; i++) {
     const point: Point = [
       a[0] + ((b[0] - a[0]) * i) / steps,
       a[1] + ((b[1] - a[1]) * i) / steps,
     ];
-    const height = standingElevation(point);
+    const height = walkingElevation(point);
     if (blocked(point, height) || Math.abs(height - previous) > 0.8)
       return false;
     previous = height;

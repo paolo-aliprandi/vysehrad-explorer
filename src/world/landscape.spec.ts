@@ -6,6 +6,7 @@ import {
   stairElevation,
   type Feature,
   type Point,
+  onExposedRampartBank,
 } from './geo';
 import { courtBankTerrain, drapedPolygon, samplePolyline } from './surfaces';
 
@@ -158,4 +159,35 @@ it('keeps the Tabor stairwell clear of the surrounding excavated soil', () => {
       );
     }
   }
+});
+
+it('cuts ground along the rampart instead of leaving rock and grass spikes', () => {
+  const source = new THREE.PlaneGeometry(16, 16, 2, 2);
+  source.rotateX(-Math.PI / 2);
+  source.translate(-256, 0, -111);
+  const { ground, rock } = splitRockySlopes(source);
+  if (!rock) throw new Error('Expected exposed rock beside the rampart.');
+  const area = (geometry: THREE.BufferGeometry, exposed: boolean) => {
+    const { position } = geometry.attributes;
+    const corner = (i: number) => geometry.index?.getX(i) ?? i;
+    let total = 0,
+      wrong = 0;
+    for (let i = 0; i < (geometry.index?.count ?? position.count); i += 3) {
+      const [a, b, c] = [0, 1, 2].map((offset) =>
+        new THREE.Vector3().fromBufferAttribute(position, corner(i + offset)),
+      );
+      const size = new THREE.Triangle(a, b, c).getArea();
+      total += size;
+      const outside = [a, b, c].filter(
+        ({ x, z }) => onExposedRampartBank([x, z]) !== exposed,
+      ).length;
+      wrong += (size * outside) / 3;
+    }
+    return { total, wrong };
+  };
+  const grass = area(ground, false),
+    stone = area(rock, true);
+  expect(grass.total + stone.total).toBeCloseTo(256, 1);
+  expect(stone.total).toBeGreaterThan(5);
+  expect(grass.wrong + stone.wrong).toBeLessThan(6);
 });

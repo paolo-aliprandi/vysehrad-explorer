@@ -33,7 +33,9 @@ import {
   type Point,
   terrainField,
 } from './geo';
+import type { MaterialKind } from './materials';
 import { outlandSurface } from './shoreline';
+import { isMappedStair } from './stairs';
 import { drapedPolygon, ribbonEdges, samplePolyline } from './surfaces';
 import {
   leopoldSidewalks,
@@ -41,7 +43,10 @@ import {
   cathedralPaving,
 } from './reference-details';
 
-type PavingKind = 'cobble' | 'gravel';
+type PavingKind = Extract<
+  MaterialKind,
+  'cobble' | 'gravel' | 'asphalt' | 'sett' | 'slab' | 'wood' | 'metal'
+>;
 export type PavingSurface = {
   feature: Feature;
   polygons: MultiPolygon;
@@ -53,6 +58,10 @@ export const upperPromenadePaving: Feature = {
   holes: [],
   tags: { highway: 'footway', surface: 'compacted', bridge: 'yes', width: '3' },
 };
+
+/** The fortress keeps its individually surveyed verges. */
+const amongVerges = (x: number, z: number) =>
+  x > -350 && x < 250 && z > -130 && z < 250;
 
 const parks = features.filter(
   (feature) =>
@@ -103,37 +112,74 @@ function streetBuildings(feature: Feature) {
   );
 }
 
-export function pavingStyle(feature: Feature): PavingSurface['style'] {
-  if (isSidewalk(feature)) return { kind: 'cobble', color: '#b2b5ae' };
-  if ([370193790, 139507049, 494921203].includes(feature.id))
-    return { kind: 'cobble', color: '#b2b5ae' };
+const colors: Record<PavingKind, string> = {
+  cobble: '#b2b5ae',
+  gravel: '#b7ac93',
+  asphalt: '#a3a4a0',
+  sett: '#c6c3b8',
+  slab: '#bdb8aa',
+  wood: '#a58a66',
+  metal: '#8b918e',
+};
+const surfaceKinds: Record<string, PavingKind> = {
+  asphalt: 'asphalt',
+  concrete: 'asphalt',
+  'concrete:plates': 'slab',
+  paving_stones: 'slab',
+  'paving_stones:lanes': 'slab',
+  wood: 'wood',
+  metal: 'metal',
+  unpaved: 'gravel',
+  compacted: 'gravel',
+  fine_gravel: 'gravel',
+  gravel: 'gravel',
+  ground: 'gravel',
+  earth: 'gravel',
+  dirt: 'gravel',
+  grass: 'gravel',
+  sand: 'gravel',
+  pebblestone: 'gravel',
+};
+// Corrected on site: these differ from, or are missing in, the mapped surface.
+const cobbledIds = new Set([370193790, 139507049, 494921203]);
+const gravelIds = new Set([
+  494921186, 255297801, 163474148, 163474150, 784512319, 784512324, 255297764,
+  255297771, 698001342, 1303802775, 33879791, 542561031, 542561044, 255297803,
+  542561034, 26454854,
+]);
+const onStreet = (feature: Feature) =>
+  streetKinds.has(feature.tags.highway ?? '');
+const inFortress = (feature: Feature) => amongVerges(...center(feature.points));
+
+function pavingKind(feature: Feature): PavingKind {
+  const { surface = '', highway = '' } = feature.tags;
+  const mapped = surfaceKinds[surface];
+  if (isSidewalk(feature))
+    return mapped === 'asphalt'
+      ? mapped
+      : inFortress(feature)
+        ? 'cobble'
+        : (mapped ?? 'sett');
+  if (cobbledIds.has(feature.id)) return 'cobble';
+  if (gravelIds.has(feature.id)) return 'gravel';
+  if (mapped) return mapped;
+  if (surface === 'sett' || surface === 'cobblestone')
+    return onStreet(feature) || feature.tags.area === 'yes' ? 'cobble' : 'sett';
+  if (surface === 'unhewn_cobblestone') return 'cobble';
   if (
-    [
-      370193790, 494921186, 255297801, 163474148, 163474150, 784512319,
-      784512324, 255297764, 255297771, 698001342, 1303802775, 33879791,
-      542561031, 542561044, 255297803, 542561034, 26454854,
-    ].includes(feature.id) ||
-    (['footway', 'path'].includes(feature.tags.highway ?? '') &&
-      feature.tags.area !== 'yes' &&
-      (feature.points.some((point) => inside(point, courtBankBoundary)) ||
-        parks.some((park) => inside(center(feature.points), park.points)))) ||
-    [
-      'unpaved',
-      'compacted',
-      'fine_gravel',
-      'gravel',
-      'ground',
-      'dirt',
-      'sand',
-      'pebblestone',
-    ].includes(feature.tags.surface ?? '') ||
-    (['path', 'track'].includes(feature.tags.highway ?? '') &&
-      !feature.tags.surface) ||
-    (feature.tags.highway === 'footway' &&
-      projectRoute(casemateEntrance.point, feature.points).distance < 1)
+    ['path', 'track'].includes(highway) ||
+    (highway === 'footway' &&
+      (projectRoute(casemateEntrance.point, feature.points).distance < 1 ||
+        feature.points.some((point) => inside(point, courtBankBoundary)) ||
+        parks.some((park) => inside(center(feature.points), park.points))))
   )
-    return { kind: 'gravel', color: '#b7ac93' };
-  return { kind: 'cobble', color: '#b2b5ae' };
+    return 'gravel';
+  return inFortress(feature) ? 'cobble' : 'asphalt';
+}
+
+export function pavingStyle(feature: Feature): PavingSurface['style'] {
+  const kind = pavingKind(feature);
+  return { kind, color: colors[kind] };
 }
 
 function clearance(
@@ -317,7 +363,15 @@ function cells(polygons: MultiPolygon) {
       keys.push(`${x},${z}`);
   return keys;
 }
+/** These run beneath the mosaic by Leopold Gate, which has its own kerb. */
+const underMosaic = new Set([
+  494921219, 183917802, 542667857, 542667859, 28811765, 28811766, 754190639,
+]);
+/** City sidewalks stand on a kerb; the fortress keeps its flush verges. */
+const isKerbed = (feature: Feature) =>
+  isSidewalk(feature) && !inFortress(feature) && !underMosaic.has(feature.id);
 function priority(feature: Feature) {
+  if (isKerbed(feature)) return 60;
   return feature.tags.area === 'yes'
     ? 90
     : pavingStyle(feature).kind === 'gravel' ||
@@ -414,6 +468,7 @@ export function pavingSurfaces(features: readonly Feature[]): PavingSurface[] {
     .filter(
       (feature) =>
         feature.id !== casemateUphillExit.stairs.id &&
+        !isMappedStair(feature) &&
         !stairFlights.some((flight) => flight.feature.id === feature.id),
     )
     .sort(
@@ -547,10 +602,6 @@ export function pavingSurfaces(features: readonly Feature[]): PavingSurface[] {
   return surfaces;
 }
 
-/** The fortress keeps its individually surveyed verges. */
-const amongVerges = (x: number, z: number) =>
-  x > -350 && x < 250 && z > -130 && z < 250;
-
 /** Closes grass slivers trapped between a street and its separate sidewalk. */
 function sliverPaving(surfaces: readonly PavingSurface[]): PavingSurface[] {
   const corner = ([x, z]: Pair) => `${x.toFixed(2)},${z.toFixed(2)}`;
@@ -600,6 +651,69 @@ function sliverPaving(surfaces: readonly PavingSurface[]): PavingSurface[] {
   );
 }
 
+const kerbHeight = 0.08;
+/** The upright edge that keeps a raised sidewalk from floating. */
+function kerbSide(
+  ring: readonly Point[],
+  height: (x: number, z: number) => number,
+) {
+  const vertices: number[] = [];
+  const onSeam = (a: number, b: number) =>
+    Math.abs(a - b) < 1e-6 &&
+    Math.abs(a / cellSize - Math.round(a / cellSize)) < 1e-6;
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i],
+      b = ring[(i + 1) % ring.length];
+    // Surfaces are cut into cells; only the real outline needs a kerb.
+    if (onSeam(a[0], b[0]) || onSeam(a[1], b[1])) continue;
+    const count = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 2.5);
+    const at = (t: number) => {
+      const x = a[0] + (b[0] - a[0]) * t,
+        z = a[1] + (b[1] - a[1]) * t;
+      return [x, height(x, z) + 0.055, z];
+    };
+    for (let j = 0; j < count; j++) {
+      const [ax, ay, az] = at(j / count),
+        [bx, by, bz] = at((j + 1) / count);
+      const [low, high] = [-0.1, kerbHeight];
+      vertices.push(ax, ay + low, az, bx, by + low, bz, bx, by + high, bz);
+      vertices.push(ax, ay + low, az, bx, by + high, bz, ax, ay + high, az);
+    }
+  }
+  return vertices;
+}
+
+/** Removes the loose shards left where a path is cut out of a steep bank. */
+export function dropFragments(vertices: readonly number[], minimum = 4) {
+  const roots = new Map<string, string>();
+  const root = (key: string): string => {
+    let top = key;
+    for (let next = roots.get(top); next && next !== top; next = roots.get(top))
+      top = next;
+    roots.set(key, top);
+    return top;
+  };
+  const corner = (i: number) =>
+    `${vertices[i].toFixed(2)},${vertices[i + 2].toFixed(2)}`;
+  for (let i = 0; i < vertices.length; i += 9) {
+    const first = root(corner(i));
+    roots.set(root(corner(i + 3)), first);
+    roots.set(root(corner(i + 6)), first);
+  }
+  const areas = new Map<string, number>();
+  for (let i = 0; i < vertices.length; i += 9) {
+    const [ax, , az, bx, , bz, cx, , cz] = vertices.slice(i, i + 9);
+    const key = root(corner(i));
+    const area = Math.abs((bx - ax) * (cz - az) - (cx - ax) * (bz - az)) / 2;
+    areas.set(key, (areas.get(key) ?? 0) + area);
+  }
+  const kept: number[] = [];
+  for (let i = 0; i < vertices.length; i += 9)
+    if ((areas.get(root(corner(i))) ?? 0) >= minimum)
+      kept.push(...vertices.slice(i, i + 9));
+  return kept;
+}
+
 export function pavingGeometry(surface: PavingSurface) {
   const { feature } = surface;
   const road = [
@@ -608,18 +722,23 @@ export function pavingGeometry(surface: PavingSurface) {
     naHradbachStreet,
     cathedralForecourt,
   ].find((area) => area.feature.id === feature.id);
-  const vertices: number[] = [];
+  const kerb = isKerbed(feature) ? kerbHeight : 0;
+  const height = road
+    ? (x: number, z: number) => retainedStreetSurfaceElevation(road, [x, z])
+    : (x: number, z: number) =>
+        Math.abs(x) > terrainField.maxX || Math.abs(z) > terrainField.maxZ
+          ? outlandSurface(x, z)
+          : featureElevation(feature, [x, z]);
+  let vertices: number[] = [],
+    kept = 0,
+    cut = 0;
   for (const polygon of surface.polygons) {
     const rings = polygon.map((ring) => ring.map(([x, z]): Point => [x, z]));
+    const [keptBefore, cutBefore] = [kept, cut];
     const source = drapedPolygon(
       rings[0],
-      0.055,
-      road
-        ? (x, z) => retainedStreetSurfaceElevation(road, [x, z])
-        : (x, z) =>
-            Math.abs(x) > terrainField.maxX || Math.abs(z) > terrainField.maxZ
-              ? outlandSurface(x, z)
-              : featureElevation(feature, [x, z]),
+      0.055 + kerb,
+      height,
       rings.slice(1),
       !!road,
       [
@@ -646,12 +765,21 @@ export function pavingGeometry(surface: PavingSurface) {
             (amongVerges((a.x + b.x + c.x) / 3, (a.z + b.z + c.z) / 3)
               ? 0.55
               : 1.2)
-      )
+      ) {
+        cut += Math.abs(normal.y) / 2;
         continue;
+      }
+      kept += Math.abs(normal.y) / 2;
       for (const point of [a, b, c]) vertices.push(point.x, point.y, point.z);
     }
     source.dispose();
+    // A kerb round a mostly missing piece would stand alone.
+    if (kerb && (cut - cutBefore) * 4 <= kept - keptBefore)
+      for (const ring of rings) vertices.push(...kerbSide(ring, height));
   }
+  // Nearly whole pieces also join their neighbours, however small they are.
+  if (cut * 1.5 > kept && !onStreet(feature))
+    vertices = dropFragments(vertices);
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute(
     'position',

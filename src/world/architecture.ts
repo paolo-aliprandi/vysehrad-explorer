@@ -953,7 +953,8 @@ export function buildingEntrance(feature: Feature, wallHeight: number) {
     return;
   const midpoint = center(feature.points);
   const nearest = paths
-    .filter((path) => !path.tags.tunnel)
+    // The outline of a square is not a route to a door.
+    .filter((path) => !path.tags.tunnel && path.tags.area !== 'yes')
     .reduce<ReturnType<typeof projectRoute> | undefined>((best, path) => {
       const projection = projectRoute(midpoint, path.points);
       return !best || projection.distance < best.distance ? projection : best;

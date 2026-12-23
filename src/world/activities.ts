@@ -4,13 +4,13 @@ import {
   elevation,
   safePosition,
   spawn,
-  standingElevation,
   casemateDoor,
   casemateUphillExit,
   upperElevation,
   artilleryEntrance,
   type Point,
 } from './geo';
+import { walkingElevation } from './stairs';
 import { streetFurniture, cathedralEntrance } from './architecture';
 import type { Materials } from './materials';
 import { cathedralLayout } from './cathedral';
@@ -122,7 +122,7 @@ export function nearbyActivity(
   activities: readonly Activity[],
   point: Point,
   height: number,
-  floor: (point: Point) => number = (point) => standingElevation(point),
+  floor: (point: Point) => number = (point) => walkingElevation(point),
   clear: (point: Point, activity: Activity) => boolean = () => true,
 ) {
   return activities

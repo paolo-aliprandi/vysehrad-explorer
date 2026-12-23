@@ -184,7 +184,6 @@ import {
   retainedStreetWalls,
   retainedStreetAreas,
   retainedStreetSection,
-  standingElevation,
   coverAt,
   lowerPassage,
   upperPromenade,
@@ -246,6 +245,12 @@ import {
   type Feature,
   type Point,
 } from './geo';
+import {
+  makeStairs,
+  mappedStairFloor,
+  onStairCentre,
+  walkingElevation,
+} from './stairs';
 
 export type Snapshot = {
   position: Point;
@@ -841,7 +846,7 @@ export class World {
       model.scale.setScalar(1 / environmentScale);
       model.position.set(
         stroll.point[0],
-        standingElevation(stroll.point),
+        walkingElevation(stroll.point),
         stroll.point[1],
       );
       this.scene.add(model);
@@ -1044,9 +1049,14 @@ export class World {
         );
         mesh.matrixAutoUpdate = false;
         this.scene.add(mesh);
-        mesh.castShadow = !['grass', 'cobble', 'glass', 'asphalt'].includes(
-          kind,
-        );
+        mesh.castShadow = ![
+          'grass',
+          'cobble',
+          'sett',
+          'slab',
+          'glass',
+          'asphalt',
+        ].includes(kind);
         mesh.receiveShadow = true;
         if (
           [
@@ -1230,6 +1240,7 @@ export class World {
 
   private *makeFeatures(): Generator<string, void> {
     makePassages(this.batch.bind(this));
+    makeStairs(this.batch.bind(this), pavingStyle);
     makeApproach(this.batch.bind(this));
     makePanoramaLookouts(this.batch.bind(this));
     let completed = 0;
@@ -2269,7 +2280,7 @@ export class World {
     if (flying) this.position.y += 10 / environmentScale;
     else {
       const p = safePosition([this.position.x, this.position.z]);
-      this.position.set(p[0], standingElevation(p), p[1]);
+      this.position.set(p[0], walkingElevation(p), p[1]);
     }
     this.flying = flying;
     this.jumpVelocity = 0;
@@ -2285,11 +2296,7 @@ export class World {
     const p = safePosition(landmark.view);
     if (this.indoorReturn) this.leaveCathedral();
     this.seat = null;
-    this.position.set(
-      p[0],
-      standingElevation(p) + (this.flying ? 12 : 0),
-      p[1],
-    );
+    this.position.set(p[0], walkingElevation(p) + (this.flying ? 12 : 0), p[1]);
     this.jumpVelocity = 0;
     this.yaw = Math.atan2(
       landmark.position[0] - p[0],
@@ -2303,7 +2310,7 @@ export class World {
 
   private support(point: Point, ceiling = this.position.y + 0.02) {
     if (this.indoorReturn) return this.indoorFloor(point);
-    const ground = standingElevation(point, this.position.y);
+    const ground = walkingElevation(point, this.position.y);
     if (this.flying || ceiling < ground) return ground;
     this.movementRay.near = 0;
     this.movementRay.far = (ceiling + 0.11 - ground) * environmentScale;
@@ -2362,7 +2369,8 @@ export class World {
     height = this.position.y,
     includePeople = true,
   ) {
-    if (blocked(point, height)) return true;
+    if (blocked(point, height, { onStair: onStairCentre(point, height) }))
+      return true;
     if (
       pevnostiHedges.some(
         (hedge) =>
@@ -2526,7 +2534,7 @@ export class World {
           ),
       point,
       this.position.y,
-      (p) => (this.indoorReturn ? this.indoorFloor(p) : standingElevation(p)),
+      (p) => (this.indoorReturn ? this.indoorFloor(p) : walkingElevation(p)),
       (target, candidate) => {
         const steps = Math.ceil(
           Math.hypot(target[0] - point[0], target[1] - point[1]) / 0.2,
@@ -2678,7 +2686,7 @@ export class World {
             : casemateLocal(0, 0.65);
           this.position.set(
             point[0],
-            uphill ? standingElevation(point) : casemateDoor.floor,
+            uphill ? walkingElevation(point) : casemateDoor.floor,
             point[1],
           );
           const direction = uphill
@@ -2757,7 +2765,7 @@ export class World {
     this.flying = false;
     this.position.set(
       destination[0],
-      standingElevation(destination),
+      walkingElevation(destination),
       destination[1],
     );
     this.yaw = Math.atan2(
@@ -3051,7 +3059,7 @@ export class World {
   }
 
   private adventurePathClear = (a: Point, b: Point) => {
-    const height = standingElevation(a);
+    const height = walkingElevation(a);
     const steps = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 0.15);
     for (let i = 1; i < steps; i++) {
       const point: Point = [
@@ -3181,7 +3189,7 @@ export class World {
     return new THREE.Sphere(
       new THREE.Vector3(
         point[0],
-        standingElevation(point) + 0.75 / environmentScale,
+        walkingElevation(point) + 0.75 / environmentScale,
         point[1],
       ),
       0.55 / environmentScale,
@@ -3255,10 +3263,9 @@ export class World {
       this.position.y,
       environmentScale,
       (from, to) =>
-        !this.outdoorBlocked(to, standingElevation(from)) &&
+        !this.outdoorBlocked(to, walkingElevation(from)) &&
         Math.abs(
-          standingElevation(to, standingElevation(from)) -
-            standingElevation(from),
+          walkingElevation(to, walkingElevation(from)) - walkingElevation(from),
         ) <
           0.28 / environmentScale,
       this.adventurePathClear,
@@ -3271,7 +3278,7 @@ export class World {
     );
     if (respawn) {
       this.seat = null;
-      this.position.set(respawn[0], standingElevation(respawn), respawn[1]);
+      this.position.set(respawn[0], walkingElevation(respawn), respawn[1]);
       this.jumpVelocity = 0;
       this.clearInput();
       this.callbacks.onMessage?.(
@@ -3286,7 +3293,7 @@ export class World {
         (Math.sin((enemy.hurtTime / 0.4) * Math.PI) * 0.16) / environmentScale;
       model.position.set(
         enemy.point[0] + enemy.impact[0] * recoil,
-        standingElevation(enemy.point),
+        walkingElevation(enemy.point),
         enemy.point[1] + enemy.impact[1] * recoil,
       );
       model.rotation.y = Math.atan2(
@@ -3516,7 +3523,7 @@ export class World {
         if (stroll.departed) continue;
         model.position.set(
           stroll.point[0],
-          standingElevation(stroll.point),
+          walkingElevation(stroll.point),
           stroll.point[1],
         );
         model.rotation.y = stroll.heading;
@@ -3644,7 +3651,7 @@ export class World {
             terrain: (point) =>
               this.indoorReturn
                 ? this.indoorFloor(point)
-                : standingElevation(point, this.position.y),
+                : walkingElevation(point, this.position.y),
             support: (point, ceiling) => this.support(point, ceiling),
             blocked: (point, height) =>
               this.indoorReturn
@@ -3653,6 +3660,7 @@ export class World {
             steps: (point) =>
               !this.indoorReturn &&
               (slavinPrecinct(point) ||
+                mappedStairFloor(point) !== undefined ||
                 projectRoute(point, casemateUphillExit.stairs.points).distance <
                   1 ||
                 stairFlights.some(

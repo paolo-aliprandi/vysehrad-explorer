@@ -6032,7 +6032,12 @@ export function furnitureBlocked(
 export function blocked(
   point: Point,
   height = elevation(...point),
-  options: { ignoredFurniture?: Point; ignoredSiteProp?: string } = {},
+  options: {
+    ignoredFurniture?: Point;
+    ignoredSiteProp?: string;
+    /** Mapped stairs stay open beside the walls and fences that line them. */
+    onStair?: boolean;
+  } = {},
 ): boolean {
   if (!point.every(Number.isFinite) || !Number.isFinite(height)) return true;
   if (
@@ -6191,6 +6196,7 @@ export function blocked(
             ring.some(
               (p, i) =>
                 i > 0 &&
+                !options.onStair &&
                 segmentDistance(point, ring[i - 1], p) <
                   buildingClearance(f, point),
             ),
@@ -6198,6 +6204,7 @@ export function blocked(
     )
   )
     return true;
+  if (options.onStair) return false;
   return (wallIndex.get(lineCell(point)) ?? []).some(({ a, b, feature }) => {
     if (feature.tags.barrier === 'fence' && onExposedRampartBank(point))
       return false;
